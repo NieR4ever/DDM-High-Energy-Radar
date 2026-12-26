@@ -14,7 +14,7 @@
 
 墙内和全部已连接弹幕检测可独立使用。额外墙外弹幕来自弹幕历史和 VUP 雷达。有预录范围、停止回听和保存片段需声音预录及其前置。
 
-从 [Releases](https://github.com/Nier4ever/DDM-High-Energy-Radar/releases) 下载 `high_energy_radar-1.3.8.zip`，在 DD 设置的插件页装载 ZIP、启用并重启。已有同 ID 的版本可覆盖升级。
+从 [Releases](https://github.com/Nier4ever/DDM-High-Energy-Radar/releases) 下载 `high_energy_radar-1.3.9.zip`，在 DD 设置的插件页装载 ZIP、启用并重启。已有同 ID 的版本可覆盖升级。
 
 ## 权限与数据
 

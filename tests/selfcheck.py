@@ -37,6 +37,9 @@ def run():
         assert sum(v[0] for v in r.buckets.values())==before+1
         s=r.samples[-1][1];assert '@' not in s and 'example.com' not in s and '12345678901' not in s,s
         assert c.clean('哈哈哈 666666666')=='哈哈哈 66666666'
+        assert c.clean('  Test+tag@example.org  @某人-1  HTTPS://example.org/a WWW.test.org  ') == '[邮箱] [提及] [链接] [链接]'
+        assert c.clean('１２３４５６７\t123456\n888888888') == '[数字] 123456 88888888'
+        assert c.clean(None) == '' and c.clean('哈' * 150) == '哈' * 140
         unknown=next(m for m in e.metrics if m['room']=='303');assert not unknown['connected'] and unknown['score']==0
         prior=e.events[0]
         e.sync({'101':('Small',False,'未监听'),'202':('Large',True,'已连接')},t+141)

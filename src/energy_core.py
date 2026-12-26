@@ -24,19 +24,21 @@ TOPICS={
  '告别/情绪':('毕业','再见','告别','回忆','舍不得','泪目','感动'),
  '公告/信息':('官宣','公告','公布','通知','新衣服','新皮','新模型','新游戏','联动'),
 }
-URL=re.compile(r'https?://\S+|www\.\S+',re.I)
-EMAIL=re.compile(r'\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b')
-MENTION=re.compile(r'@[\w\u4e00-\u9fff-]{1,35}')
-NUMBER=re.compile(r'(?<!\d)\d{7,}(?!\d)')
-SPACE=re.compile(r'\s+')
+URL=r'https?://\S+|www\.\S+'
+EMAIL=r'\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b'
+MENTION=r'@[\w\u4e00-\u9fff-]{1,35}'
+NUMBER=r'(?<!\d)\d{7,}(?!\d)'
+SPACE=r'\s+'
 
 def clean(text):
     if not isinstance(text,str):return ''
     t=unicodedata.normalize('NFKC',text[:512]).strip()
-    t=EMAIL.sub('[邮箱]',t);t=URL.sub('[链接]',t);t=MENTION.sub('[提及]',t)
-    t=NUMBER.sub(lambda m:m[0][:8] if len(set(m[0]))==1 else '[数字]',t)
+    t = re.sub(EMAIL, '[邮箱]', t)
+    t = re.sub(URL, '[链接]', t, flags=re.I)
+    t = re.sub(MENTION, '[提及]', t)
+    t=re.sub(NUMBER, lambda m:m[0][:8] if len(set(m[0]))==1 else '[数字]',t)
     t=''.join(c for c in t if c.isprintable() or c.isspace())
-    return SPACE.sub(' ',t).strip()[:140]
+    return re.sub(SPACE, ' ',t).strip()[:140]
 
 def reaction(text):
     a=text.casefold()
