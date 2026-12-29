@@ -25,7 +25,8 @@ def run():
             for k in range(2):e.ingest('202',{'kind':'danmaku','text':'正常聊天'},now+.01*k)
             e.tick(now)
         assert len(e.events)==1 and e.events[0]['room']=='101',list(e.events)
-        assert '游戏战况' in e.events[0]['summary']
+        assert e.events[0]['summary'].startswith('「boss打死了 好强」')
+        assert e.events[0]['category']=='游戏战况'
         assert e.metrics[0]['room']=='101'
         assert e.metrics[0]['score']>next(m['score'] for m in e.metrics if m['room']=='202')
         # Filters, privacy and duplicate event IDs.
@@ -91,6 +92,10 @@ def run():
         ev=dict(prior,room='101',time=time.time(),name='Small');h.engine.events.append(ev)
         h.show_panel();app.processEvents();assert h.panel.events.rowCount()==1
         assert '游戏战况' in h.panel.details.toPlainText()
+        assert h.panel.details.toPlainText().startswith(ev['summary'])
+        assert '喝彩×' in h.panel.details.toPlainText()
+        assert h.panel.events.item(0,4).text()==ev['summary']
+        assert h.panel.events.item(0,4).font().bold()
         assert h.panel.settings_box.isHidden() and h.panel.scope.isVisible()
         h.panel.settings_btn.click()
         assert h.panel.position.isVisible() and h.panel.ratio.isVisible()
@@ -157,7 +162,27 @@ def run():
             h.arrange_cards()
         context.window.move(40,50);app.processEvents()
         assert card.pos()==context.window.mapToGlobal(pos)
-        assert any('疑似讨论' in label.text() for label in card.findChildren(mod.QLabel))
+        assert card.headline.text()==ev['headline'] and card.badge.text()=='游戏战况'
+        assert card.headline.textFormat()==Qt.PlainText and '喝彩×' in card.reaction_line.text()
+        assert card.headline.y()<card.subject.y()
+        assert card.headline.geometry().right()<card.badge.x()
+        # The same visible card, table row and detail pane should pick up
+        # new evidence. Neither the replay marker nor the timer is restarted.
+        original=dict(ev)
+        ev.update(c.summarize(['???']*12))
+        h.tick();app.processEvents()
+        assert h.cards==[card] and '主题待确认' in card.badge.text()
+        ev.update(c.summarize(['猫猫外交开始了','猫猫外交成功','这就是猫猫外交啊']))
+        h.tick();app.processEvents()
+        assert h.cards==[card] and '猫猫外交' in card.headline.text()
+        assert '猫猫外交' in h.panel.events.item(0,4).text()
+        assert '猫猫外交 ×3' in h.panel.details.toPlainText()
+        assert ev['time']==original['time']
+        ev.update(c.summarize(['今天终于在这个地方亲眼见证了猫猫外交','猫猫外交']))
+        ev['headline']='「今天终于在这个地方亲眼见证了猫猫外交」'
+        card.refresh_summary()
+        assert '猫猫外交' in card.headline.text()
+        ev.update(original);h.tick();app.processEvents()
         card.details.click()
         assert not h.cards and h.panel.selected_burst()==ev and positions==[25]
         h.send_notices([ev],time.time())
@@ -203,7 +228,7 @@ def run():
         delayed=dict(ev,time=time.time()-15)
         h.pending=[delayed];h.tick()
         msg=context.notifications[-1][0]
-        assert msg.startswith('高能雷达 · 点击回看 【右·第2格】Small') and mod.stamp(delayed['time']) in msg and '游戏战况' in msg
+        assert msg.startswith('高能雷达 · 点击回看 【右·第2格】Small') and mod.stamp(delayed['time']) in msg and ev['summary'] in msg
         assert high.overlays['101'].mark==f"高能 {delayed['score']}分"
         high.flash(dict(ev,score=87))
         assert high.overlays['101'].mark=='高能 87分' and high.overlays['101'].name=='Small'

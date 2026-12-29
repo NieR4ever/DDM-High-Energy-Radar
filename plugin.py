@@ -147,15 +147,10 @@ def burst_notice(host,event):
     where=burst_location(host,event['room'])
     name=' '.join(str(event.get('name') or event['room']).split())
     if len(name)>14:name=name[:13]+'…'
-    hint=event.get('summary','')
-    if hint.startswith('弹幕疑似讨论：'):
-        clue=hint.split('；')[0]
-    elif event.get('reactions'):
-        clue='弹幕'+event['reactions'][0]
-    else:clue='弹幕激增'
+    clue=event.get('summary') or '主题待确认'
     ratio=event.get('ratio')
     multiple=f' · 平时的{ratio:g}倍' if ratio else ''
-    return f"【{where}】{name} · {stamp(event['time'])} 高能 · {clue} · 30秒{event['count']}条{multiple}"
+    return f"【{where}】{name} · {clue} · {stamp(event['time'])} · 30秒{event['count']}条{multiple}"
 
 try:
     from ddm import motion,motion_profile
@@ -257,9 +252,14 @@ class BurstCard(QFrame):
         label(title,stamp(event['time']),'muted')
         dismiss=QPushButton('×');dismiss.setAccessibleName('关闭高能提醒')
         dismiss.setObjectName('dismiss');dismiss.clicked.connect(self.dismiss);title.addWidget(dismiss)
+        focus=row()
+        self.headline=label(focus,'','topic')
+        focus.addStretch()
+        self.badge=label(focus,'','category')
         name=' '.join(str(event.get('name') or event['room']).split())
         where=burst_location(host,event['room']).replace('·',' · ')
-        self.subject=label(box,where+' · '+name,'subject')
+        self.location=where+' · '+name
+        self.subject=label(box,self.location,'subject')
         numbers=row()
         label(numbers,'30 秒内')
         label(numbers,f"{event['count']:,}",'number')
@@ -268,13 +268,7 @@ class BurstCard(QFrame):
             label(numbers,' · 平时的')
             label(numbers,f"{event['ratio']:.1f} 倍",'number')
         numbers.addStretch()
-        tags='、'.join(event.get('reactions',[])[:3])
-        if tags:label(box,'弹幕热点  '+tags).setWordWrap(True)
-        hint=event.get('summary','').split('；')[0]
-        if hint.startswith('弹幕疑似讨论'):
-            label(box,'、'.join(part.split('（')[0] for part in hint.split('、')),'topic').setWordWrap(True)
-        elif not tags:
-            label(box,hint or '暂未识别出讨论主题','muted').setWordWrap(True)
+        self.reaction_line=label(box,'','muted')
         buttons=row()
         self.play=QPushButton('回看爆点');self.play.setObjectName('play')
         self.details=QPushButton('查看详情')
@@ -319,18 +313,54 @@ class BurstCard(QFrame):
         self.setStyleSheet(f"""
             QFrame#BurstCard {{background:transparent;border:none;}}
             QLabel {{font-size:14px;color:{fg};background:transparent;border:none;padding:0;}}
-            QLabel#heading, QLabel#subject {{font-size:16px;font-weight:700;}}
+            QLabel#heading {{font-size:16px;font-weight:700;}}
+            QLabel#subject {{font-size:15px;font-weight:600;}}
             QLabel#number {{font-size:23px;font-weight:800;color:{accent};}}
             QLabel#muted {{color:{dim};font-size:13px;}}
-            QLabel#topic {{color:{accent};}}
+            QLabel#topic {{font-size:19px;font-weight:700;color:{accent};}}
+            QLabel#category {{font-size:12px;font-weight:600;padding:3px 7px;
+                              color:{fg};background:{soft};border-radius:6px;}}
             QPushButton {{background:{soft};color:{fg};border:1px solid {edge};border-radius:{theme_number('RADIUS_MD',8)}px;
                          font-size:14px;font-weight:600;padding:5px 8px;min-height:18px;}}
             QPushButton#play {{background:{accent};color:{ink};border-color:{accent};}}
             QPushButton#dismiss {{background:transparent;border:none;color:{dim};font-size:20px;padding:0 4px;}}
             QPushButton:hover, QPushButton#play:hover, QPushButton#dismiss:hover {{background:{fg};color:{bg};}}
         """)
-        self.subject.ensurePolished()
-        self.subject.setText(self.subject.fontMetrics().elidedText(self.subject.text(),Qt.ElideRight,self.width()-40))
+        self.refresh_summary()
+    def refresh_summary(self):
+        event=self.burst
+        self.displayed=event.get('summary','')
+        for widget in (self.headline,self.badge,self.subject,self.reaction_line):widget.ensurePolished()
+        width=self.width()-34
+        self.subject.setText(self.subject.fontMetrics().elidedText(self.location,Qt.ElideRight,width))
+        badge=event.get('badge','')
+        self.badge.setText(badge)
+        self.badge.setVisible(bool(badge))
+        available=width-(self.badge.sizeHint().width()+14 if badge else 0)
+        title=event.get('headline') or self.displayed or '主题待确认'
+        fm=self.headline.fontMetrics()
+        if title.startswith('「') and title.endswith('」'):
+            # Long comments often put the punch line at the end. Keep the
+            # strongest shared phrase in view, with the full quote on hover.
+            room=available-fm.horizontalAdvance('「」')
+            quote=title[1:-1]
+            shown=fm.elidedText(quote,Qt.ElideRight,room)
+            for term,_ in event.get('keywords',[]):
+                start=quote.casefold().find(term)
+                if start<0:continue
+                if term not in shown.casefold():
+                    shown=fm.elidedText(quote,Qt.ElideLeft,room)
+                    if term not in shown.casefold():
+                        shown='…'+fm.elidedText(quote[start:],Qt.ElideRight,room-fm.horizontalAdvance('…'))
+                break
+            shown='「'+shown+'」'
+        else:shown=fm.elidedText(title,Qt.ElideRight,available)
+        self.headline.setText(shown)
+        self.headline.setAccessibleName(title)
+        self.headline.setToolTip(title if shown!=title else '')
+        tags='   '.join(event.get('reactions',[])[:3])
+        self.reaction_line.setText('观众反应   '+tags)
+        self.reaction_line.setVisible(bool(tags))
     def background(self):
         # Cache the native banner blur for this card, never sample live frames.
         if self.surface is not None and self.surface.size()==self.size():return self.surface
@@ -609,7 +639,10 @@ class Panel(QDialog):
             return layout
         self.rank=self.table(['主播 / 房间','高能指数','30秒弹幕','基线/30秒','倍数','30秒趋势','状态']);section('实时排行').addWidget(self.rank)
         self.rank.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
-        self.events=self.table(['时间','主播 / 房间','高能指数','弹幕/30秒','线索摘要']);section('爆点记录  ·  最近 10 分钟',clear).addWidget(self.events)
+        self.events=self.table(['时间','主播 / 房间','高能指数','弹幕/30秒','爆点主题 · 弹幕原话']);section('爆点记录  ·  最近 10 分钟',clear).addWidget(self.events)
+        self.events.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Interactive)
+        self.events.setColumnWidth(1,196)
+        self.events.setWordWrap(False)
         self.rank.itemSelectionChanged.connect(self.select_rank);self.events.itemSelectionChanged.connect(self.select_event)
         self.details=QPlainTextEdit();self.details.setReadOnly(True);self.details.setMaximumBlockCount(50);self.details.setPlaceholderText('选择一个爆点查看弹幕线索；没有弹幕时不猜具体事件。');section('弹幕线索').addWidget(self.details);split.setSizes([205,190,140])
         self.result=QLabel()
@@ -628,7 +661,7 @@ class Panel(QDialog):
             self.actions[kind]=b
         self.stop_button=self.actions['stop']
         self.save_button=self.actions['save']
-        self.details.setToolTip('线索仅根据弹幕推测。保留 60 秒弹幕样本和 10 分钟爆点记录，仅存于内存。')
+        self.details.setToolTip('主题取自匿名弹幕。对比本房间前后用词，提取突然增多的短语。相关条数按弹幕计算，不代表人数。')
         ui.bind_panel(self,owner.context.window,ACCENT,icon,self.apply_theme)
     def apply_theme(self,light,text,ink,warn):
         for key,button in self.actions.items():
@@ -702,12 +735,16 @@ class Panel(QDialog):
             if events and self.selected_event not in {f"{e['room']}|{e['time']}" for e in events}:self.selected_event=f"{events[0]['room']}|{events[0]['time']}"
             for i,e in enumerate(events):
                 key=f"{e['room']}|{e['time']}"
-                if self._event_rows.get(i)==key:
+                signature=(key,e['summary'])
+                if self._event_rows.get(i)==signature:
                     if key==self.selected_event and not self.events.item(i,0).isSelected():self.events.selectRow(i)
                     continue
-                self._event_rows[i]=key
+                self._event_rows[i]=signature
                 for c,value in enumerate([stamp(e['time']),f"{e['name']} / {e['room']}",e['score'],e['count'],e['summary']]):
                     self.put(self.events,i,c,value,key,e['score'] if c==2 else None)
+                topic=self.events.item(i,4)
+                font=topic.font();font.setBold(True);topic.setFont(font)
+                topic.setToolTip(e['summary'])
                 if key==self.selected_event:self.events.selectRow(i)
         finally:
             self.rank.setUpdatesEnabled(True);self.events.setUpdatesEnabled(True);self.rendering=False
@@ -779,14 +816,24 @@ class Panel(QDialog):
         e=self.selected_burst() if self.mode=='events' else None
         self.update_conditions(e)
         if e:
-            lines=[f"{stamp(e['time'])} · {e['name']} · 高能 {e['score']}/100",e['summary'],f"最近30秒 {e['count']} 条，基线 {e['baseline'] if e['baseline'] is not None else '学习中'}，倍数 {e['ratio'] if e['ratio'] is not None else '—'}", '代表性匿名弹幕（仅来自当时的60秒样本）：']
-            lines.extend(f"  · {text}"+(f" ×{count}" if count>1 else '') for text,count in e['examples'])
-            lines.append('回看建议：'+stamp(e['time']-30)+' 起；仅可以回看已开启并且仍有对应缓存的房间。')
+            info=e
+            meta=f"{stamp(e['time'])} · {e['name']} · 高能 {e['score']}/100 · 30 秒内 {e['count']} 条"
+            if e.get('baseline') is not None:meta+=f" · 基线 {e['baseline']:g} 条"
+            if e.get('ratio'):meta+=f" · 平时的 {e['ratio']:g} 倍"
         else:
             rid=self.current_room();room=self.owner.engine.rooms.get(rid)
             if not room:self.details.clear();return
-            title,tags,examples=core.label_context([x[1] for x in room.samples])
-            lines=[room.name,title,'最近60秒匿名弹幕样本：']+[f'  · {text} ×{n}' for text,n in examples]
+            info=core.context_at(room.samples,time.time())
+            meta=room.name+' · 最近 30 秒'
+        title=info['summary']
+        if info.get('category') and info.get('mentions',0)>1:title+=f" · {info['mentions']} 条相关弹幕"
+        lines=[title]
+        if info.get('keywords'):lines.append('热词   '+'   '.join(f'{word} ×{count}' for word,count in info['keywords']))
+        if info.get('reactions'):lines.append('观众反应   '+'   '.join(info['reactions']))
+        lines.append(meta)
+        if info['examples']:lines.append('代表弹幕 · 匿名样本')
+        lines.extend(f"  ×{count}   {text}" for text,count in info['examples'])
+        if e:lines.append('建议从 '+stamp(e['time']-30)+' 开始回看')
         text='\n'.join(lines)
         if self.details.toPlainText()!=text:self.details.setPlainText(text)
     def locate(self):
@@ -914,9 +961,7 @@ class HighEnergyPlugin(api.Plugin):
             room=payload.get('room') or {};rid=str(room.get('room_id') or '')
             if rid in self.engine.rooms:self.engine.rooms[rid].set_connected(False,time.time(),'已下播')
     def tick(self):
-        if self.cards:
-            if can_show_card(self.context.window):self.arrange_cards()
-            else:self.clear_cards()
+        if self.cards and not can_show_card(self.context.window):self.clear_cards()
         now=time.time()
         if self.enabled:
             states=host_states(self.context.window)
@@ -936,6 +981,11 @@ class HighEnergyPlugin(api.Plugin):
                 for r in self.engine.rooms.values():
                     if r.connected and r.last_msg and now-r.last_msg>90:r.set_connected(False,now,'弹幕事件已停止')
             new=self.engine.tick(now)
+            for card in tuple(self.cards):
+                if card.displayed!=card.burst.get('summary',''):
+                    card.refresh_summary()
+                    card.adjustSize()
+            if self.cards:self.arrange_cards()
             if self.highlight and self.highlights:
                 for e in new:self.highlights.flash(e)
             if self.notify:self.send_notices(new,now)
