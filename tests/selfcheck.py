@@ -202,6 +202,14 @@ def run():
         assert '猫猫外交' in h.panel.events.item(0,4).text()
         assert '猫猫外交 ×3' in h.panel.details.toPlainText()
         assert ev['time']==original['time']
+        ev.update(c.summarize(['这发十连','居然出金了','三金啊']+['666']*12))
+        h.tick();app.processEvents()
+        assert card.headline.text()=='疑似十连抽出三金'
+        assert '推测依据' in h.panel.details.toPlainText() and '「三金啊」' in h.panel.details.toPlainText()
+        assert '疑似十连抽出三金' in h.panel.events.item(0,4).text()
+        assert '「这发十连」' in h.panel.events.item(0,4).toolTip()
+        assert '疑似十连抽出三金' in mod.burst_notice(context.window,ev)
+        assert ev['time']==original['time'] and h.cards==[card]
         ev.update(c.summarize(['今天终于在这个地方亲眼见证了猫猫外交','猫猫外交']))
         ev['headline']='「今天终于在这个地方亲眼见证了猫猫外交」'
         card.refresh_summary()

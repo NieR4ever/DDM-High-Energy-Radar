@@ -9,6 +9,63 @@ def analyze(lines):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_result_only_and_context_from_chat(self):
+        result=['居然出金了。','这次是三金啊！']
+        self.assertEqual(analyze(result)['headline'],'疑似抽出三金')
+        for draw in ('十连','这发十连','10连','一发十连'):
+            info=analyze([draw]+result+['666']*36)
+            self.assertEqual(info['headline'],'疑似十连抽出三金')
+            self.assertEqual(info['category'],'抽卡/开箱')
+            self.assertEqual(info['evidence'],list(map(core.clean,[draw]+result)))
+            self.assertNotIn('「',info['summary'])
+        self.assertEqual(analyze(['这一发十连出金了','是三金'])['headline'],'疑似十连抽出三金')
+        self.assertEqual(analyze(['刚刚拿到了奖杯','这次是三座奖杯'])['headline'],'疑似拿到三座奖杯')
+
+    def test_overlap_and_novel_verbs(self):
+        for words,title in (
+            (['小猫撞倒了','撞倒了摄像头'],'疑似小猫撞倒摄像头'),
+            (['主播官宣了','官宣了新衣装'],'疑似主播官宣新衣装'),
+            (['残血反杀','反杀了BOSS'],'疑似残血反杀BOSS'),
+            (['小熊解锁了','解锁了隐藏结局'],'疑似小熊解锁了隐藏结局')):
+            self.assertEqual(analyze(words)['headline'],title)
+            self.assertEqual(analyze(words[::-1])['headline'],title)
+        self.assertFalse(analyze(['小猫撞倒了摄像头']*6)['evidence'])
+
+    def test_contradictions_and_speaker_mix(self):
+        for lines in (
+            ['十连','没出金','三金'],['十连','出金了吗','三金'],
+            ['出金了','三金？'],['十连','三金'],['出金了','希望三金'],
+            ['十连','出金','三金','不是三金啊'],['十连','出金','三金','双金'],
+            ['十连','出金','三金','假的'],['十连','出金了','三金','单抽'],
+            ['十连','出金了','上次三金'],['出金了','下一轮','三金'],
+            ['十连','出金了','这次是三金','再来一发十连'],
+            ['小猫撞倒了','小狗撞倒了水杯'],['小猫撞倒了','撞倒了水杯','撞倒了摄像头'],
+            ['小猫撞倒了','撞倒了摄像头','小猫没撞倒啊'],
+            ['@name 出金了','三金'],['出金了 https://example.com','三金'],
+            ['我抽出金了','三金'],['十连','出金','三金','双金才对'],
+            ['小熊解锁了','解锁了隐藏结局吗']):
+            with self.subTest(lines=lines):
+                self.assertFalse(analyze(lines)['evidence'])
+
+    def test_time_room_and_corrections(self):
+        self.assertFalse(core.context_at([(92.5,'出金'),(99.9,'三金')],100)['evidence'])
+        e=core.Engine()
+        e.sync({'1':('甲',True,'在线'),'2':('乙',True,'在线')},0)
+        for i in range(10):
+            e.ingest('1',dict(text='居然出金了'),99.5)
+            e.ingest('2',dict(text='三金'),99.5)
+        e.ingest('1',dict(kind='speech',text='十连'),99.6)
+        first,second=e.tick(100)
+        self.assertFalse(first['evidence'] or second['evidence'])
+        e.ingest('1',dict(text='三金'),100.6)
+        self.assertFalse(e.tick(101))
+        self.assertEqual(first['headline'],'疑似抽出三金')
+        e.ingest('1',dict(text='看错了，不是三金'),101.5)
+        self.assertFalse(e.tick(102))
+        self.assertFalse(first['evidence'])
+        self.assertNotIn('疑似',first['headline'])
+        self.assertEqual((first['count'],first['time'],len(e.events)),(10,100,2))
+
     def test_reactions_do_not_bury_the_six_topics(self):
         cases = [
             ('游戏战况', '反杀', ['残血反杀', '一滴血反杀了', '这都能反杀']),

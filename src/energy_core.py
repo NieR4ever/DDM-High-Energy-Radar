@@ -16,8 +16,8 @@ REACTIONS={
  '紧张':('完了','寄了','救命','别死','危险','啊啊','nooo','rip','やばい'),
  '感动':('泪目','哭了','感动','舍不得','泣','tears'),
 }
-# Each group describes one clue. Synonyms can support each other, but the
-# headline always quotes one message, never joins fragments from two people.
+# Each group describes one clue. Synonyms support a topic, but only
+# complementary messages can produce a separately marked inference.
 TOPICS={
  '游戏战况':(
     'boss|关底|最终关|最后一关', '反杀|丝血反打', '残血|丝血|一滴血|1滴血|一血皮',
@@ -209,7 +209,142 @@ def topic_cluster(votes,features,lines,earlier):
         if len(keywords)==2:break
     return group,keywords,routine
 
-def summarize(samples,recent=None,earlier=()):
+# Short Chinese chat often splits a statement across several messages.
+# Use a small graph of observed fragments: subject -> action -> object,
+# with an optional quantity explicitly attached to the same object.
+# Never treat a reaction as an argument, or borrow an unrelated number.
+FUSION_SECONDS=6
+ACTIONS=(r'抽出|抽中|抽到|开出|获得|拿到|赢得|捡到|收到|送出|抢到|打出|掉落|'
+         r'反杀|击杀|单杀|击败|打败|秒杀|击中|击飞|淘汰|打赢|通关|挑战|'
+         r'宣布|公布|官宣|发布|展示|公开|唱了|演唱|翻唱|弹奏|合唱|叫醒|'
+         r'[踢打撞碰踩推扔弄砸咬摔拍掀按][倒翻碎裂坏掉断飞开到中]|'
+         r'关掉|打开|切换|切到|拔掉|切断|抢走|偷走|带走|吃掉|吓跑|冲进|跳上|跳进')
+ATTEMPT=r'(?:一发)?(?:十连抽?|10连抽?|单抽|开箱)'
+NUM=r'(?:[1-9][0-9]?|[一二三四五六七八九十两双])'
+COUNTED=r'('+NUM+r')([个张把枚次座只件份本颗条]?)([\u4e00-\u9fffA-Za-z]{1,6})'
+QTY_VALUE=dict(zip('一二三四五六七八九十两双',('1','2','3','4','5','6','7','8','9','10','2','2')))
+UNCERTAIN=(r'[?？吗么吧]|没|无|不|并非|别|假|差点|看错|听错|说错|更正|辟谣|'
+           r'可能|好像|应该|猜|听说|希望|如果|要是|能否|难道|谁|求|祝|想要|肯定会|再来|准备|'
+           r'上次|上把|上轮|上一|上个|刚才那|之前|昨天|下次|下把|下一|下轮|别人|隔壁|我也|我家')
+NEW_ROUND=r'下一把|下一轮|下一发|下一次|又来一|再来一|第二次|第二轮|第二发|重新抽|换池'
+CORRECTION=r'^(?:假的|并没有|没有啊?|看错了?|搞错了?|乌龙|误报|说错了?|别造谣|不是的?)[。!]*$'
+BAD_ACTOR=r'终于|居然|竟然|原来|怎么|快点|我|你|他|她|想|要|可以|能|快|敢|再|会|请|该|让|别|等|被|把|给|去|来|就|正|在|还|将|得$'
+ARGUMENT=r'[a-zA-Z0-9\u4e00-\u9fff]{1,9}'
+FUSION_HINT=ACTIONS+r'|出金|'+ATTEMPT+r'|[\u4e00-\u9fff]{2}了[\u4e00-\u9fffa-zA-Z0-9]'
+
+def fragment(text):
+    # Only remove discourse markers at the edges of the original line.
+    line=quote_text(text)
+    if not line or len(line)>28 or re.search(UNCERTAIN,text):return ''
+    line=re.sub(r'^(?:这(?:一)?(?:次|回|波|把|发|轮)|现在|终于|居然|竟然|真的|直接|原来|结果|还是|是|又|才|刚刚|哇|啊|[,!\s])+','',line)
+    return re.sub(r'[。!啊呀啦哇哦呢了\s]+$','',line).strip()
+
+def event_paths(texts):
+    """Build short paths on a shared verb, or refine an object with a quantity."""
+    frames={}
+    amounts={}
+    attempts={}
+    fragments={}
+    for text in texts:
+        line=fragment(text)
+        if not line:continue
+        fragments[text]=line
+        if re.fullmatch(ATTEMPT,line):
+            attempts[line]=text
+            continue
+        # Collapse lexical variants, keeping the actor and the object from chat.
+        line=re.sub(r'^('+ATTEMPT+r')?出金$',r'\1抽出金',line)
+        m=re.fullmatch(r'('+ARGUMENT+r')?('+ACTIONS+r')了?('+ARGUMENT+r')?',line)
+        if m:
+            actor,verb,target=m.groups('')
+            if not actor and not target:continue
+            if actor and re.search(BAD_ACTOR,actor):continue
+            frames.setdefault(verb,[]).append((actor,target,text))
+        else:
+            qty=re.fullmatch(COUNTED,line)
+            if qty:
+                noun=qty[3]
+                amounts.setdefault(noun,{})[line]=text
+    # An unseen verb can be recovered from two matching spans around 了,
+    # e.g. 小熊解锁了 + 解锁了隐藏结局. Require the entire pivot in both.
+    for right,line in fragments.items():
+        pivot,sep,obj=line.partition('了')
+        if not sep or not 2<=len(pivot)<=3 or not re.fullmatch(ARGUMENT,obj):continue
+        if re.fullmatch(ACTIONS,pivot) or pivot in STOP_WORDS or re.search(FILLER_WORDS,pivot):continue
+        for left,part in fragments.items():
+            if left==right or not part.endswith(pivot) or pivot+'了' not in left:continue
+            actor=part[:-len(pivot)]
+            if len(actor)<2 or not re.fullmatch(ARGUMENT,actor) or re.search(BAD_ACTOR,actor):continue
+            frames.setdefault(pivot+'了',[]).extend([(actor,'',left),('',obj,right)])
+    for verb,rows in frames.items():
+        actors={a:t for a,b,t in rows if a}
+        targets={b:t for a,b,t in rows if b}
+        if len(actors)>1 or len(targets)!=1:continue
+        actor=next(iter(actors),'')
+        target=next(iter(targets))
+        full=next((t for a,b,t in rows if a and b),None)
+        evidence=[full] if full else ([actors[actor]] if actor else [])+[targets[target]]
+        if verb in ('抽出','抽中','抽到','开出') and not actor and len(attempts)==1:
+            attempt=next(iter(attempts))
+            if (verb=='开出')==(attempt=='开箱'):
+                actor=attempt
+                evidence.insert(0,attempts[attempt])
+        result=target
+        if target in amounts and verb in ('抽出','抽中','抽到','开出','获得','拿到','赢得','捡到','收到','送出','抢到','打出','掉落'):
+            result,source=next(iter(amounts[target].items()))
+            evidence.append(source)
+        if len(set(evidence))<2:continue
+        # Conflicting quantities, other rounds and corrections veto the inference.
+        if target=='金':
+            if verb.startswith('抽') and actor.endswith('单抽') and result not in ('金','一金','1金'):continue
+            if re.fullmatch(ATTEMPT,actor) and re.search(r'十连|10连',actor):actor='十连'
+            if result=='金' and not actor:continue
+        caption=actor+verb+result
+        if actor in ('单抽','十连') and verb=='抽出' and result=='金':caption=actor+'出金'
+        if not 4<=len(caption)<=12:continue
+        yield caption,evidence,verb,target
+
+def infer_event(features,votes,group,level,earlier,timing):
+    """Accept only complementary, traceable evidence for the dominant topic."""
+    if timing is not None:
+        votes={t:votes[t] for t in timing if t in votes}
+    if len(votes)<2:return None
+    guarded=' '.join(votes)
+    if not re.search(FUSION_HINT,guarded):return None
+    # Limit parsing to the most recent distinct lines. Keep all original
+    # messages available for contradiction checks, including longer corrections.
+    texts=list(votes)
+    if len(texts)>MAX_GRAPH:
+        texts=[t for t in texts if t in group or re.search(FUSION_HINT+'|'+NUM+r'[\u4e00-\u9fff]',t)]
+        texts=texts[-MAX_GRAPH:]
+    if re.search(NEW_ROUND,guarded) or any(re.match(CORRECTION,t) for t in votes):return None
+    if re.search(r'单抽',guarded) and re.search(r'十连|10连',guarded):return None
+    previous=set(earlier)
+    best=None
+    for caption,evidence,verb,target in event_paths(texts):
+        if level==2 and not any(t in group for t in evidence):continue
+        if all(t in previous for t in evidence):continue
+        if timing:
+            times=[timing[t] for t in evidence]
+            if max(times)-min(times)>FUSION_SECONDS:continue
+        if any(caption in t for t in votes):continue
+        if any((verb in t or target in t) and re.search(UNCERTAIN,t) for t in votes):continue
+        amounts={QTY_VALUE.get(v,v) for v in re.findall('('+NUM+r')[个张把枚次座只件份本颗条]?'+re.escape(target),guarded)}
+        if len(amounts)>1:continue
+        score=(len(evidence),sum(min(3,votes[t]) for t in evidence),-len(caption))
+        if not best or score>best[0]:best=score,caption,evidence
+    if not best:return None
+    _,caption,evidence=best
+    categories=Counter()
+    for text in evidence:
+        categories.update(sorted({k[0] for k in features.get(text,()) if isinstance(k,tuple)}))
+    category=categories.most_common(1)[0][0] if categories else ''
+    title='疑似'+caption
+    badge=category or '弹幕推测'
+    return dict(headline=title,category=category,badge=badge,summary=title+(' · '+category if category else ''),
+                level=3,mentions=sum(votes[t] for t in evidence),evidence=evidence)
+
+def summarize(samples,recent=None,earlier=(),timing=None):
     counts=Counter(samples)
     latest={text:i for i,text in enumerate(samples)}
     reactions=Counter()
@@ -265,16 +400,20 @@ def summarize(samples,recent=None,earlier=()):
     if level==1:summary+=' · '+category
     related=set(group)
     ranked=sorted(counts,key=lambda t:(-counts[t],t!=winner,t not in related,-latest[t]))
-    return dict(headline=headline,category=category,badge=badge,summary=summary,
-                level=level,mentions=mentions,reactions=tags,keywords=keywords,
-                examples=[(t,counts[t]) for t in ranked[:6]])
+    info=dict(headline=headline,category=category,badge=badge,summary=summary,
+              level=level,mentions=mentions,reactions=tags,keywords=keywords,
+              examples=[(t,counts[t]) for t in ranked[:6]],evidence=[])
+    inferred=infer_event(features,votes,related,level,earlier,timing)
+    if inferred:info.update(inferred)
+    return info
 
 def context_at(samples,now):
     lines=[text for at,text in samples if now-BASE_WINDOW<at<=now]
     recent=[text for at,text in samples if now-FOCUS_SECONDS<at<=now]
     span=FOCUS_SECONDS if len(recent)>=3 else BASE_WINDOW
     earlier=[text for at,text in samples if now-CONTEXT_SECONDS<at<=now-span]
-    return summarize(lines,recent if span==FOCUS_SECONDS else lines,earlier)
+    timing={text:at for at,text in samples if now-FOCUS_SECONDS<at<=now}
+    return summarize(lines,recent if span==FOCUS_SECONDS else lines,earlier,timing)
 
 def label_context(samples):
     info=summarize(samples)
@@ -399,11 +538,18 @@ class Engine:
         for event in reversed(self.events):
             age=now-event['time']
             if age>2.5:break
-            if age<=0 or event.get('level',2)>=2:continue
+            if age<=0:continue
             r=self.rooms.get(event['room'])
-            if not r or not r.connected or r.since>event['time'] or r.last_msg<=event['time']:continue
+            checked=max(event['time'],event.get('checked',0.))
+            if not r or not r.connected or r.since>event['time'] or r.last_msg<=checked:continue
+            event['checked']=now
+            if event.get('level')==2 and not any(
+                    at>checked and re.search(FUSION_HINT+'|'+NUM+r'[\u4e00-\u9fff]',text) for at,text in r.samples):continue
             updated=context_at(r.samples,now)
-            if updated['level']>event['level']:event.update(updated)
+            # Revoke an early inference if the next wave contradicts it.
+            if event.get('level')==2 and updated['evidence']:
+                if not any(t in updated['evidence'] for t,_ in event['examples']):continue
+            if updated['level']>event['level'] or event.get('evidence'):event.update(updated)
         self.metrics=sorted(metrics,key=lambda m:(not m['connected'],-m['score'],-m['count'],m['room']))
         return new
     def clear(self):

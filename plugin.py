@@ -660,7 +660,7 @@ class Panel(QDialog):
             return layout
         self.rank=self.table(['主播 / 房间','高能指数','30秒弹幕','基线/30秒','倍数','30秒趋势','状态']);section('实时排行').addWidget(self.rank)
         self.rank.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
-        self.events=self.table(['时间','主播 / 房间','高能指数','弹幕/30秒','爆点主题 · 弹幕原话']);section('爆点记录  ·  最近 10 分钟',clear).addWidget(self.events)
+        self.events=self.table(['时间','主播 / 房间','高能指数','弹幕/30秒','爆点摘要']);section('爆点记录  ·  最近 10 分钟',clear).addWidget(self.events)
         self.events.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Interactive)
         self.events.setColumnWidth(1,196)
         self.events.setWordWrap(False)
@@ -682,7 +682,7 @@ class Panel(QDialog):
             self.actions[kind]=b
         self.stop_button=self.actions['stop']
         self.save_button=self.actions['save']
-        self.details.setToolTip('主题取自匿名弹幕。对比本房间前后用词，提取突然增多的短语。相关条数按弹幕计算，不代表人数。')
+        self.details.setToolTip('“疑似”表示从多条匿名弹幕推测。引号内是弹幕原话片段。相关条数按弹幕计算，不代表人数。')
         ui.bind_panel(self,owner.context.window,ACCENT,icon,self.apply_theme)
     def apply_theme(self,light,text,ink,warn):
         for key,button in self.actions.items():
@@ -765,7 +765,7 @@ class Panel(QDialog):
                     self.put(self.events,i,c,value,key,e['score'] if c==2 else None)
                 topic=self.events.item(i,4)
                 font=topic.font();font.setBold(True);topic.setFont(font)
-                topic.setToolTip(e['summary'])
+                topic.setToolTip(e['summary']+('\n'+'  ·  '.join('「'+t+'」' for t in e['evidence']) if e.get('evidence') else ''))
                 if key==self.selected_event:self.events.selectRow(i)
         finally:
             self.rank.setUpdatesEnabled(True);self.events.setUpdatesEnabled(True);self.rendering=False
@@ -849,6 +849,7 @@ class Panel(QDialog):
         title=info['summary']
         if info.get('category') and info.get('mentions',0)>1:title+=f" · {info['mentions']} 条相关弹幕"
         lines=[title]
+        if info.get('evidence'):lines.append('推测依据   '+'  ·  '.join('「'+t+'」' for t in info['evidence']))
         if info.get('keywords'):lines.append('热词   '+'   '.join(f'{word} ×{count}' for word,count in info['keywords']))
         if info.get('reactions'):lines.append('观众反应   '+'   '.join(info['reactions']))
         lines.append(meta)
