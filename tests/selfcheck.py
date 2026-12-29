@@ -140,7 +140,7 @@ def run():
         assert len(h.cards)==1 and h.cards[0].isVisible()
         card=h.cards[0]
         assert card.isWindow() and card.testAttribute(Qt.WA_ShowWithoutActivating)
-        assert card.timeout.interval()==3000
+        assert card.timeout.interval()==4000 and card.width()==340
         assert 209<card.grab().toImage().pixelColor(10,45).alpha()<225
         h.panel.transparency.setValue(40)
         assert context.settings['notice_transparency']==40
@@ -166,6 +166,30 @@ def run():
         assert card.headline.textFormat()==Qt.PlainText and '喝彩×' in card.reaction_line.text()
         assert card.headline.y()<card.subject.y()
         assert card.headline.geometry().right()<card.badge.x()
+        from PySide6.QtCore import QEvent,QPointF
+        from PySide6.QtGui import QEnterEvent
+        def hover(widget):
+            p=QPointF(widget.rect().center())
+            app.sendEvent(widget,QEnterEvent(p,p,widget.mapToGlobal(p)))
+        def leave(widget):
+            app.sendEvent(widget,QEvent(QEvent.Leave))
+        hover(card)
+        assert card.hovered and not card.timeout.isActive()
+        card.fade_out()
+        assert not card.leaving and card in h.cards
+        leave(card)
+        assert card.timeout.interval()==1000 and card.timeout.isActive()
+        hover(card)
+        assert not card.timeout.isActive()
+        place=card.pos()
+        h.send_notices([dict(ev,name='Other') for _ in range(3)],time.time())
+        assert card in h.cards and card.pos()==place
+        for other in tuple(h.cards):
+            if other is card:continue
+            assert not card.geometry().intersects(other.geometry())
+            other.dismiss()
+        assert card.pos()==place
+        leave(card)
         # The same visible card, table row and detail pane should pick up
         # new evidence. Neither the replay marker nor the timer is restarted.
         original=dict(ev)
@@ -206,6 +230,12 @@ def run():
         card.grab();card.grab()
         assert len(frosts)==1 and frosts[0] is sample
         card.fade_out();assert card.animation.duration()==155
+        card.animation.setCurrentTime(70)
+        hover(card)
+        assert card.progress==1. and not card.leaving and not card.timeout.isActive()
+        leave(card)
+        assert card.timeout.isActive() and card.timeout.interval()==1000
+        card.fade_out()
         card.animation.setCurrentTime(155)
         assert not h.cards
         mod.motion=mod.motion_profile=mod.room_artwork=None

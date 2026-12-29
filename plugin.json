@@ -2,7 +2,7 @@
   "id": "high_energy_radar",
   "name": "高能雷达 · 弹幕爆点",
   "description": "发现弹幕突然增多的直播间，高亮对应画面，用代表弹幕和热词提示大家在讨论什么。已有即时回放缓存时，可一键回到爆点前。",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "min_app_version": "1.1.5",
   "author": "Nier4ever",
   "icon": "icon.png",

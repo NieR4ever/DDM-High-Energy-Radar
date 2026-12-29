@@ -19,6 +19,8 @@ _spec=importlib.util.spec_from_file_location(__name__+'_energy_core',Path(__file
 core=importlib.util.module_from_spec(_spec);_spec.loader.exec_module(core)
 
 NOTICE_INTERVAL=10
+CARD_DURATION_MS=4000
+CARD_LEAVE_MS=1000
 NOTICE_POSITIONS={'br':'右下角','bl':'左下角','tr':'右上角','tl':'左上角','native':'DD 原生通知'}
 
 def stamp(t):
@@ -227,10 +229,10 @@ class BurstCard(QFrame):
         self.owner=owner
         self.burst=event
         self.setObjectName('BurstCard')
-        self.setFixedWidth(min(390,host.width()-24))
-        box=QVBoxLayout(self);box.setContentsMargins(16,10,16,14);box.setSpacing(6)
+        self.setFixedWidth(min(340,host.width()-24))
+        box=QVBoxLayout(self);box.setContentsMargins(12,7,12,10);box.setSpacing(4)
         def row():
-            r=QHBoxLayout();r.setSpacing(6);box.addLayout(r);return r
+            r=QHBoxLayout();r.setSpacing(5);box.addLayout(r);return r
         def label(layout,text,role=''):
             obj=QLabel();obj.setTextFormat(Qt.PlainText);obj.setText(text)
             obj.setObjectName(role);layout.addWidget(obj)
@@ -246,7 +248,7 @@ class BurstCard(QFrame):
         painter.fillPath(path,QColor('#f06520'))
         path=QPainterPath();path.moveTo(25,21);path.cubicTo(23,30,10,34,21,44)
         path.cubicTo(33,49,39,32,25,21);painter.fillPath(path,QColor('#ffca45'));painter.end()
-        label(title,'').setPixmap(flame.scaled(21,21,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        label(title,'').setPixmap(flame.scaled(18,18,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         label(title,'高能雷达','heading')
         title.addStretch()
         label(title,stamp(event['time']),'muted')
@@ -261,9 +263,10 @@ class BurstCard(QFrame):
         self.location=where+' · '+name
         self.subject=label(box,self.location,'subject')
         numbers=row()
-        label(numbers,'30 秒内')
+        compact=event['count']>=10000 or (event.get('ratio') or 0)>=1000
+        label(numbers,'30 秒' if compact else '30 秒内')
         label(numbers,f"{event['count']:,}",'number')
-        label(numbers,'条弹幕')
+        label(numbers,'条' if compact else '条弹幕')
         if event.get('ratio'):
             label(numbers,' · 平时的')
             label(numbers,f"{event['ratio']:.1f} 倍",'number')
@@ -279,6 +282,7 @@ class BurstCard(QFrame):
             b.setCursor(Qt.PointingHandCursor);b.setFocusPolicy(Qt.NoFocus)
         self.artwork=artwork_for(host,event)
         self.progress=1.;self.leaving=False
+        self.hovered=False;self.pinned=False;self.slot=0
         self.anchor=QPoint()
         self.animation=QVariantAnimation(self)
         curve=QEasingCurve.OutCubic
@@ -290,7 +294,8 @@ class BurstCard(QFrame):
         self.animation.finished.connect(self.finished)
         self.watch=ui.Watch(self,host,self.paint_theme)
         self.timeout=QTimer(self);self.timeout.setSingleShot(True)
-        self.timeout.setInterval(3000)
+        self.timeout.setTimerType(Qt.PreciseTimer)
+        self.timeout.setInterval(CARD_DURATION_MS)
         self.timeout.timeout.connect(self.fade_out)
         host.installEventFilter(self)
     def paint_theme(self,light):
@@ -312,18 +317,18 @@ class BurstCard(QFrame):
         self.surface=None
         self.setStyleSheet(f"""
             QFrame#BurstCard {{background:transparent;border:none;}}
-            QLabel {{font-size:14px;color:{fg};background:transparent;border:none;padding:0;}}
-            QLabel#heading {{font-size:16px;font-weight:700;}}
-            QLabel#subject {{font-size:15px;font-weight:600;}}
-            QLabel#number {{font-size:23px;font-weight:800;color:{accent};}}
-            QLabel#muted {{color:{dim};font-size:13px;}}
-            QLabel#topic {{font-size:19px;font-weight:700;color:{accent};}}
-            QLabel#category {{font-size:12px;font-weight:600;padding:3px 7px;
+            QLabel {{font-size:13px;color:{fg};background:transparent;border:none;padding:0;}}
+            QLabel#heading {{font-size:14px;font-weight:700;}}
+            QLabel#subject {{font-size:14px;font-weight:600;}}
+            QLabel#number {{font-size:20px;font-weight:800;color:{accent};}}
+            QLabel#muted {{color:{dim};font-size:12px;}}
+            QLabel#topic {{font-size:17px;font-weight:700;color:{accent};}}
+            QLabel#category {{font-size:12px;font-weight:600;padding:2px 6px;
                               color:{fg};background:{soft};border-radius:6px;}}
             QPushButton {{background:{soft};color:{fg};border:1px solid {edge};border-radius:{theme_number('RADIUS_MD',8)}px;
-                         font-size:14px;font-weight:600;padding:5px 8px;min-height:18px;}}
+                         font-size:13px;font-weight:600;padding:3px 7px;min-height:18px;}}
             QPushButton#play {{background:{accent};color:{ink};border-color:{accent};}}
-            QPushButton#dismiss {{background:transparent;border:none;color:{dim};font-size:20px;padding:0 4px;}}
+            QPushButton#dismiss {{background:transparent;border:none;color:{dim};font-size:18px;padding:0 4px;}}
             QPushButton:hover, QPushButton#play:hover, QPushButton#dismiss:hover {{background:{fg};color:{bg};}}
         """)
         self.refresh_summary()
@@ -331,7 +336,7 @@ class BurstCard(QFrame):
         event=self.burst
         self.displayed=event.get('summary','')
         for widget in (self.headline,self.badge,self.subject,self.reaction_line):widget.ensurePolished()
-        width=self.width()-34
+        width=self.width()-self.layout().contentsMargins().left()-self.layout().contentsMargins().right()-2
         self.subject.setText(self.subject.fontMetrics().elidedText(self.location,Qt.ElideRight,width))
         badge=event.get('badge','')
         self.badge.setText(badge)
@@ -407,10 +412,26 @@ class BurstCard(QFrame):
     def present(self):
         animated=motion and motion.enabled()
         if animated:self.frame(0.)
-        self.show();self.raise_();self.timeout.start()
-        if animated:self.animate(1.,160)
+        self.timeout.start(CARD_DURATION_MS)
+        self.show();self.raise_()
+        if animated and not self.hovered:self.animate(1.,160)
+    def enterEvent(self,event):
+        super().enterEvent(event)
+        if self not in self.owner.cards:return
+        self.hovered=self.pinned=True
+        self.timeout.stop()
+        if self.leaving or self.progress<1.:
+            self.leaving=False
+            self.animation.stop()
+            self.frame(1.)
+    def leaveEvent(self,event):
+        super().leaveEvent(event)
+        if not self.hovered:return
+        self.hovered=False
+        if self in self.owner.cards and not self.leaving:
+            self.timeout.start(CARD_LEAVE_MS)
     def fade_out(self):
-        if self.leaving:return
+        if self.leaving or self.hovered:return
         self.leaving=True
         if motion and motion.enabled():self.animate(0.,profile_value('close',160))
         else:self.dismiss()
@@ -589,7 +610,7 @@ class Panel(QDialog):
         self.position=QComboBox()
         for key,title in NOTICE_POSITIONS.items():self.position.addItem(title,key)
         self.position.setAccessibleName('通知位置')
-        self.position.setToolTip('选择 DD 窗口内的卡片位置。选 DD 原生通知时由软件定位，点击通知回看，不显示双按钮。')
+        self.position.setToolTip('四角卡片显示 4 秒，悬停时保持显示，移开 1 秒后淡出。DD 原生通知的位置和时长由软件控制，点击可回看。')
         self.position.setCurrentIndex(self.position.findData(owner.position))
         self.position.currentIndexChanged.connect(lambda _:owner.set_position(self.position.currentData()))
         notices.addWidget(self.position)
@@ -1037,17 +1058,24 @@ class HighEnergyPlugin(api.Plugin):
         origin=host.mapToGlobal(QPoint(0,0))
         bottom=self.position.startswith('b')
         top,lower=notice_limits(host)
-        offset=lower if bottom else top
-        opposite=top if bottom else lower
-        for i,card in enumerate(tuple(self.cards)):
-            if i>=3 or offset+card.height()>host.height()-opposite or card.width()+20>host.width():
+        available=host.height()-top-lower
+        occupied=[]
+        # Keep the button under the pointer even if other notices arrive or
+        # expire. Reserve its slot through the one-second re-entry window.
+        for card in sorted(self.cards,key=lambda c:(not c.hovered,not c.pinned)):
+            offset=min(card.slot,available-card.height()) if card.pinned else 0
+            for start,end in sorted(occupied):
+                if offset+card.height()+8<=start:break
+                offset=max(offset,end+8)
+            if len(occupied)>=3 or offset<0 or offset+card.height()>available or card.width()+20>host.width():
                 self.cards.remove(card);host.removeEventFilter(card)
                 card.animation.stop();card.timeout.stop();card.hide();card.deleteLater()
                 continue
+            card.slot=offset
+            occupied.append((offset,offset+card.height()))
             x=host.width()-card.width()-16 if self.position.endswith('r') else 16
-            y=host.height()-offset-card.height() if bottom else offset
+            y=host.height()-lower-offset-card.height() if bottom else top+offset
             card.place(origin+QPoint(x,y))
-            offset+=card.height()+8
     def clear_cards(self):
         for card in tuple(self.cards):card.dismiss()
     def event_details(self,event):
