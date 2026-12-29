@@ -11,21 +11,36 @@ def analyze(lines):
 class SummaryTests(unittest.TestCase):
     def test_result_only_and_context_from_chat(self):
         result=['居然出金了。','这次是三金啊！']
-        self.assertEqual(analyze(result)['headline'],'疑似抽出三金')
+        self.assertEqual(analyze(result)['headline'],'疑似出了三金')
         for draw in ('十连','这发十连','10连','一发十连'):
             info=analyze([draw]+result+['666']*36)
-            self.assertEqual(info['headline'],'疑似十连抽出三金')
+            self.assertEqual(info['headline'],'疑似出了三金')
             self.assertEqual(info['category'],'抽卡/开箱')
-            self.assertEqual(info['evidence'],list(map(core.clean,[draw]+result)))
+            self.assertEqual(info['evidence'],list(map(core.clean,result)))
             self.assertNotIn('「',info['summary'])
-        self.assertEqual(analyze(['这一发十连出金了','是三金'])['headline'],'疑似十连抽出三金')
-        self.assertEqual(analyze(['刚刚拿到了奖杯','这次是三座奖杯'])['headline'],'疑似拿到三座奖杯')
+        self.assertEqual(analyze(['这一发十连出金了','是三金'])['headline'],'疑似十连出三金')
+        self.assertEqual(analyze(['刚刚拿到了奖杯','这次是三座奖杯'])['headline'],'疑似拿到了三座奖杯')
+
+    def test_without_a_topic_label(self):
+        for words,title in (
+            (['天文台架好了','架好了望远镜','三架望远镜'],'疑似天文台架好了三架望远镜'),
+            (['志愿者收到了','收到了明信片','两张明信片'],'疑似志愿者收到了两张明信片'),
+            (['奶奶织好了','织好了围巾','两条围巾'],'疑似奶奶织好了两条围巾')):
+            with self.subTest(words=words):
+                info=analyze(words+['哈哈哈']*25+['666']*15)
+                self.assertEqual(info['headline'],title)
+                self.assertEqual(info['evidence'],words)
+                self.assertEqual(info['category'],'')
 
     def test_overlap_and_novel_verbs(self):
         for words,title in (
-            (['小猫撞倒了','撞倒了摄像头'],'疑似小猫撞倒摄像头'),
-            (['主播官宣了','官宣了新衣装'],'疑似主播官宣新衣装'),
-            (['残血反杀','反杀了BOSS'],'疑似残血反杀BOSS'),
+            (['小猫撞倒了','撞倒了摄像头'],'疑似小猫撞倒了摄像头'),
+            (['主播官宣了','官宣了新衣装'],'疑似主播官宣了新衣装'),
+            (['残血反杀','反杀了BOSS'],'疑似残血反杀了BOSS'),
+            (['主播的纸飞机','纸飞机飞出窗外了'],'疑似主播的纸飞机飞出窗外了'),
+            (['主持人临时改了','临时改了比赛规则'],'疑似主持人临时改了比赛规则'),
+            (['耳机里传来','传来一声猫叫'],'疑似耳机里传来一声猫叫'),
+            (['小狗叼来了拖鞋','两只拖鞋'],'疑似小狗叼来了两只拖鞋'),
             (['小熊解锁了','解锁了隐藏结局'],'疑似小熊解锁了隐藏结局')):
             self.assertEqual(analyze(words)['headline'],title)
             self.assertEqual(analyze(words[::-1])['headline'],title)
@@ -41,6 +56,11 @@ class SummaryTests(unittest.TestCase):
             ['十连','出金了','这次是三金','再来一发十连'],
             ['小猫撞倒了','小狗撞倒了水杯'],['小猫撞倒了','撞倒了水杯','撞倒了摄像头'],
             ['小猫撞倒了','撞倒了摄像头','小猫没撞倒啊'],
+            ['小猫撞倒了','撞倒了摄像头','不是小猫'],
+            ['杯子打翻了','打翻了水杯'],['小猫跳上了桌子','两只拖鞋'],
+            ['小狗叼来了拖鞋','两只拖鞋','三只拖鞋'],
+            ['快递员送来了面包','两个包'],['唱了新歌','三首歌'],
+            ['收到了明信片','12张明信片','13张明信片'],
             ['@name 出金了','三金'],['出金了 https://example.com','三金'],
             ['我抽出金了','三金'],['十连','出金','三金','双金才对'],
             ['小熊解锁了','解锁了隐藏结局吗']):
@@ -59,7 +79,7 @@ class SummaryTests(unittest.TestCase):
         self.assertFalse(first['evidence'] or second['evidence'])
         e.ingest('1',dict(text='三金'),100.6)
         self.assertFalse(e.tick(101))
-        self.assertEqual(first['headline'],'疑似抽出三金')
+        self.assertEqual(first['headline'],'疑似出了三金')
         e.ingest('1',dict(text='看错了，不是三金'),101.5)
         self.assertFalse(e.tick(102))
         self.assertFalse(first['evidence'])

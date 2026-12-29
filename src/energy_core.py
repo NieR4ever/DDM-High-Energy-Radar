@@ -209,129 +209,159 @@ def topic_cluster(votes,features,lines,earlier):
         if len(keywords)==2:break
     return group,keywords,routine
 
-# Short Chinese chat often splits a statement across several messages.
-# Use a small graph of observed fragments: subject -> action -> object,
-# with an optional quantity explicitly attached to the same object.
-# Never treat a reaction as an argument, or borrow an unrelated number.
+# Open vocabulary compression. Edges come from two actual fragments with
+# a shared boundary, or from a quantity that modifies the very same noun.
+# Topic names and the six UI categories do not generate any words here.
 FUSION_SECONDS=6
-ACTIONS=(r'抽出|抽中|抽到|开出|获得|拿到|赢得|捡到|收到|送出|抢到|打出|掉落|'
-         r'反杀|击杀|单杀|击败|打败|秒杀|击中|击飞|淘汰|打赢|通关|挑战|'
-         r'宣布|公布|官宣|发布|展示|公开|唱了|演唱|翻唱|弹奏|合唱|叫醒|'
-         r'[踢打撞碰踩推扔弄砸咬摔拍掀按][倒翻碎裂坏掉断飞开到中]|'
-         r'关掉|打开|切换|切到|拔掉|切断|抢走|偷走|带走|吃掉|吓跑|冲进|跳上|跳进')
-ATTEMPT=r'(?:一发)?(?:十连抽?|10连抽?|单抽|开箱)'
 NUM=r'(?:[1-9][0-9]?|[一二三四五六七八九十两双])'
-COUNTED=r'('+NUM+r')([个张把枚次座只件份本颗条]?)([\u4e00-\u9fffA-Za-z]{1,6})'
+UNITS='个张把枚次座只件份本颗条台辆匹幅瓶盒双块封套朵位首盏杯碗支片根袋种扇束箱盆架场段声组轮艘所'
+COUNTED=r'('+NUM+r')(['+UNITS+r']?)([\u4e00-\u9fffA-Za-z]{1,7})'
 QTY_VALUE=dict(zip('一二三四五六七八九十两双',('1','2','3','4','5','6','7','8','9','10','2','2')))
-UNCERTAIN=(r'[?？吗么吧]|没|无|不|并非|别|假|差点|看错|听错|说错|更正|辟谣|'
+UNCERTAIN=(r'[?？吗么吧]|没|无|不|并非|别|假|差点|看错|听错|说错|更正|辟谣|弄错|'
            r'可能|好像|应该|猜|听说|希望|如果|要是|能否|难道|谁|求|祝|想要|肯定会|再来|准备|'
            r'上次|上把|上轮|上一|上个|刚才那|之前|昨天|下次|下把|下一|下轮|别人|隔壁|我也|我家')
 NEW_ROUND=r'下一把|下一轮|下一发|下一次|又来一|再来一|第二次|第二轮|第二发|重新抽|换池'
-CORRECTION=r'^(?:假的|并没有|没有啊?|看错了?|搞错了?|乌龙|误报|说错了?|别造谣|不是的?)[。!]*$'
-BAD_ACTOR=r'终于|居然|竟然|原来|怎么|快点|我|你|他|她|想|要|可以|能|快|敢|再|会|请|该|让|别|等|被|把|给|去|来|就|正|在|还|将|得$'
-ARGUMENT=r'[a-zA-Z0-9\u4e00-\u9fff]{1,9}'
-FUSION_HINT=ACTIONS+r'|出金|'+ATTEMPT+r'|[\u4e00-\u9fff]{2}了[\u4e00-\u9fffa-zA-Z0-9]'
+CORRECTION=r'^(?:假的|并没有|没有啊?|看错了?|搞错了?|乌龙|误报|说错了?|不是的?)[。!]*$'
+BAD_PREFIX=r'终于|居然|竟然|原来|怎么|快点|我|你|他|她|想|要|可以|能|敢|会|请|该|别|等|正在|将要|得$'
+FUSION_HINT=r'了|着|过|把|被|的|'+NUM+r'[\u4e00-\u9fff]'
+TRIM=r'^(?:这(?:一)?(?:次|回|波|把|发|轮)|现在|终于|居然|竟然|真的|直接|原来|结果|是|刚刚|刚才|哇|啊|[,!\s])+'
 
 def fragment(text):
-    # Only remove discourse markers at the edges of the original line.
     line=quote_text(text)
     if not line or len(line)>28 or re.search(UNCERTAIN,text):return ''
-    line=re.sub(r'^(?:这(?:一)?(?:次|回|波|把|发|轮)|现在|终于|居然|竟然|真的|直接|原来|结果|还是|是|又|才|刚刚|哇|啊|[,!\s])+','',line)
-    return re.sub(r'[。!啊呀啦哇哦呢了\s]+$','',line).strip()
+    line=re.sub(TRIM,'',line)
+    line=re.sub(r'[。!啊呀啦哇哦呢\s]+$','',line)
+    if not re.fullmatch(r'[a-zA-Z0-9\u4e00-\u9fff]{2,18}',line):return ''
+    if re.search(FILLER_WORDS,line.replace('主播','')) or line in STOP_WORDS:return ''
+    if line.startswith(('我','你','他','她','大家','有人','这是')):return ''
+    return line
+
+def short_paths(parts):
+    """Index phrase beginnings and join matching endings without all-pairs search."""
+    starts={}
+    for source,phrase in parts.items():
+        for size in range(2,min(len(phrase),10)):
+            pivot=phrase[:size]
+            if pivot in STOP_WORDS or len(set(pivot))<2:continue
+            starts.setdefault(pivot,[]).append(source)
+    edges={}
+    for left,phrase in parts.items():
+        # Keep the longest overlap, preferring the exact aspect marker.
+        for suffix in dict.fromkeys((phrase,phrase.removesuffix('了'),phrase.replace('了','',1))):
+            for size in range(min(len(suffix)-1,9),1,-1):
+                pivot=suffix[-size:]
+                if pivot not in starts:continue
+                before=suffix[:-size]
+                if re.search(BAD_PREFIX,before) or before.endswith(('了','着','过')):continue
+                if phrase!=suffix and '了'+pivot in phrase:continue
+                if reaction(pivot):continue
+                if pivot[0] in '的了是也都在有' or pivot[-1] in '的也都很':continue
+                for right in starts[pivot]:
+                    if left==right:continue
+                    tail=parts[right][size:]
+                    # Two complete clauses can describe the same event twice.
+                    # Only drop terminal 了 for a direct continuation.
+                    if (phrase.endswith('了') and not suffix.endswith('了')
+                            and tail[0] not in '了到在成为给向出'):continue
+                    if (not tail.rstrip('了') or tail[0] in '吗吧啊呀呢' or
+                            tail in STOP_WORDS or reaction(tail)):continue
+                    if len(pivot.rstrip('了着过'))<2 and (
+                            len(before)<2 or not pivot.endswith(('了','着')) or pivot[0] in '有是好对行太真没'):continue
+                    measured=re.fullmatch(COUNTED,tail)
+                    if not (measured and measured[2] and len(before)>=2):
+                        if size==2 and not (tail.startswith('了') or before.endswith('的')
+                                           or pivot.endswith(('着','了')) or tail.endswith('了')):continue
+                        if not re.search(r'了|着|过|把|被|的',phrase+parts[right]) and size<4:continue
+                    if before in tail or tail in before:continue
+                    obj=tail.removeprefix('了').removesuffix('了')
+                    if len(before)==len(obj)==2 and set(before)&set(obj):continue
+                    edges.setdefault((left,right),(before,pivot,tail))
+                break
+    # Do not arbitrarily attach one of several incompatible subjects or
+    # endings to a shared action. An already complete quote takes precedence.
+    prefixes={}
+    suffixes={}
+    for before,pivot,tail in edges.values():
+        prefixes.setdefault(pivot,set()).add(before)
+        suffixes.setdefault(pivot,set()).add(tail)
+    for (left,right),(before,pivot,tail) in edges.items():
+        if len(prefixes[pivot])!=1 or len(suffixes[pivot])!=1:continue
+        if any(pivot in s and not s.startswith(pivot) and not s.endswith((pivot,pivot+'了'))
+               for s in parts.values()):continue
+        yield before+pivot+tail,[left,right],pivot
 
 def event_paths(texts):
-    """Build short paths on a shared verb, or refine an object with a quantity."""
-    frames={}
-    amounts={}
-    attempts={}
-    fragments={}
-    for text in texts:
-        line=fragment(text)
-        if not line:continue
-        fragments[text]=line
-        if re.fullmatch(ATTEMPT,line):
-            attempts[line]=text
-            continue
-        # Collapse lexical variants, keeping the actor and the object from chat.
-        line=re.sub(r'^('+ATTEMPT+r')?出金$',r'\1抽出金',line)
-        m=re.fullmatch(r'('+ARGUMENT+r')?('+ACTIONS+r')了?('+ARGUMENT+r')?',line)
-        if m:
-            actor,verb,target=m.groups('')
-            if not actor and not target:continue
-            if actor and re.search(BAD_ACTOR,actor):continue
-            frames.setdefault(verb,[]).append((actor,target,text))
-        else:
-            qty=re.fullmatch(COUNTED,line)
-            if qty:
-                noun=qty[3]
-                amounts.setdefault(noun,{})[line]=text
-    # An unseen verb can be recovered from two matching spans around 了,
-    # e.g. 小熊解锁了 + 解锁了隐藏结局. Require the entire pivot in both.
-    for right,line in fragments.items():
-        pivot,sep,obj=line.partition('了')
-        if not sep or not 2<=len(pivot)<=3 or not re.fullmatch(ARGUMENT,obj):continue
-        if re.fullmatch(ACTIONS,pivot) or pivot in STOP_WORDS or re.search(FILLER_WORDS,pivot):continue
-        for left,part in fragments.items():
-            if left==right or not part.endswith(pivot) or pivot+'了' not in left:continue
-            actor=part[:-len(pivot)]
-            if len(actor)<2 or not re.fullmatch(ARGUMENT,actor) or re.search(BAD_ACTOR,actor):continue
-            frames.setdefault(pivot+'了',[]).extend([(actor,'',left),('',obj,right)])
-    for verb,rows in frames.items():
-        actors={a:t for a,b,t in rows if a}
-        targets={b:t for a,b,t in rows if b}
-        if len(actors)>1 or len(targets)!=1:continue
-        actor=next(iter(actors),'')
-        target=next(iter(targets))
-        full=next((t for a,b,t in rows if a and b),None)
-        evidence=[full] if full else ([actors[actor]] if actor else [])+[targets[target]]
-        if verb in ('抽出','抽中','抽到','开出') and not actor and len(attempts)==1:
-            attempt=next(iter(attempts))
-            if (verb=='开出')==(attempt=='开箱'):
-                actor=attempt
-                evidence.insert(0,attempts[attempt])
-        result=target
-        if target in amounts and verb in ('抽出','抽中','抽到','开出','获得','拿到','赢得','捡到','收到','送出','抢到','打出','掉落'):
-            result,source=next(iter(amounts[target].items()))
-            evidence.append(source)
-        if len(set(evidence))<2:continue
-        # Conflicting quantities, other rounds and corrections veto the inference.
-        if target=='金':
-            if verb.startswith('抽') and actor.endswith('单抽') and result not in ('金','一金','1金'):continue
-            if re.fullmatch(ATTEMPT,actor) and re.search(r'十连|10连',actor):actor='十连'
-            if result=='金' and not actor:continue
-        caption=actor+verb+result
-        if actor in ('单抽','十连') and verb=='抽出' and result=='金':caption=actor+'出金'
-        if not 4<=len(caption)<=12:continue
-        yield caption,evidence,verb,target
+    """Extend a supported path with a measured object, retaining provenance."""
+    parts={t:s for t in texts if (s:=fragment(t))}
+    counts={}
+    for text,line in parts.items():
+        counted=re.fullmatch(COUNTED,line.removesuffix('了'))
+        if counted:
+            noun=counted[3]
+            counts.setdefault(noun,[]).append((line.removesuffix('了'),text,QTY_VALUE.get(counted[1],counted[1])))
+    paths=list(short_paths(parts))
+    for caption,evidence,pivot in paths:
+        yield caption,evidence,pivot,''
+    if not counts:return
+    paths.extend((phrase,[text],'') for text,phrase in parts.items())
+    for phrase,evidence,pivot in paths:
+        body=phrase.removesuffix('了')
+        for noun,amounts in counts.items():
+            if not body.endswith(noun):continue
+            prefix=body[:-len(noun)]
+            if not prefix or re.search(BAD_PREFIX,prefix) or re.search(NUM+'['+UNITS+']?$',prefix):continue
+            if prefix.endswith(('的','是','第','叫','像','和','比','跟','把','给','被','有点')):continue
+            # Don't split a compound object just because its last character
+            # also occurs in another noun (e.g. 面包 and 两个包).
+            if '了' in prefix:
+                if not prefix.endswith('了'):continue
+            elif not prefix.endswith(('到','得','出','收','送','拿','带','买','摘','捡','抓','赢')):continue
+            if len({item[2] for item in amounts})>1:continue
+            amount,source,_=amounts[0]
+            if source in evidence:continue
+            # Preserve the observed verb; for short result phrases move 了
+            # before the quantified noun instead of inventing a missing verb.
+            if len(prefix)==1 and phrase.endswith('了'):prefix+='了'
+            yield prefix+amount,evidence+[source],pivot or prefix.rstrip('了'),noun
 
 def infer_event(features,votes,group,level,earlier,timing):
-    """Accept only complementary, traceable evidence for the dominant topic."""
+    """Rank only complementary evidence for the dominant discussion."""
     if timing is not None:
         votes={t:votes[t] for t in timing if t in votes}
     if len(votes)<2:return None
     guarded=' '.join(votes)
-    if not re.search(FUSION_HINT,guarded):return None
-    # Limit parsing to the most recent distinct lines. Keep all original
-    # messages available for contradiction checks, including longer corrections.
+    if not re.search(FUSION_HINT,guarded) and len(group)<2:return None
+    if re.search(NEW_ROUND,guarded) or any(re.match(CORRECTION,t) for t in votes):return None
     texts=list(votes)
     if len(texts)>MAX_GRAPH:
-        texts=[t for t in texts if t in group or re.search(FUSION_HINT+'|'+NUM+r'[\u4e00-\u9fff]',t)]
+        texts=[t for t in texts if t in group or re.search(FUSION_HINT,t)]
         texts=texts[-MAX_GRAPH:]
-    if re.search(NEW_ROUND,guarded) or any(re.match(CORRECTION,t) for t in votes):return None
-    if re.search(r'单抽',guarded) and re.search(r'十连|10连',guarded):return None
     previous=set(earlier)
     best=None
-    for caption,evidence,verb,target in event_paths(texts):
+    for caption,evidence,pivot,noun in event_paths(texts):
+        if not 4<=len(caption)<=14 or len(set(evidence))!=len(evidence):continue
         if level==2 and not any(t in group for t in evidence):continue
         if all(t in previous for t in evidence):continue
         if timing:
             times=[timing[t] for t in evidence]
             if max(times)-min(times)>FUSION_SECONDS:continue
         if any(caption in t for t in votes):continue
-        if any((verb in t or target in t) and re.search(UNCERTAIN,t) for t in votes):continue
-        amounts={QTY_VALUE.get(v,v) for v in re.findall('('+NUM+r')[个张把枚次座只件份本颗条]?'+re.escape(target),guarded)}
-        if len(amounts)>1:continue
-        score=(len(evidence),sum(min(3,votes[t]) for t in evidence),-len(caption))
+        # A correction can name just the subject or just the quantity.
+        # Check the whole proposed headline, not only the shared verb.
+        spans={caption[i:i+2] for i in range(len(caption)-1)}
+        if noun:spans.add(noun)
+        if any(re.search(UNCERTAIN,t) and any(span in t for span in spans) for t in votes):continue
+        if noun:
+            values=re.findall('('+NUM+')['+UNITS+']?'+re.escape(noun),guarded)
+            if len({QTY_VALUE.get(v,v) for v in values})>1:continue
+            # Multiple incompatible short contexts around the same isolated
+            # result make it unsafe to attach a count, even within one topic.
+            if len(pivot)==1:
+                topics={k[0] for t in evidence for k in features.get(t,()) if isinstance(k,tuple)}
+                contexts={fragment(t) for t in votes if t not in evidence and len(t)<=6
+                          and any(isinstance(k,tuple) and k[0] in topics for k in features.get(t,()))}
+                if len(contexts-{''})>1:continue
+        score=(len(evidence),sum(min(3,votes[t]) for t in evidence),len(pivot),-len(caption))
         if not best or score>best[0]:best=score,caption,evidence
     if not best:return None
     _,caption,evidence=best
@@ -363,7 +393,9 @@ def summarize(samples,recent=None,earlier=(),timing=None):
     if not group:
         # A lone specific clue is a quote, not a consensus. Ignore repeated
         # background chatter rejected by the burst comparison above.
-        group=[t for t in features if t not in routine and votes[t]==1 and any(isinstance(k,tuple) for k in features[t])]
+        group=[t for t in features if t not in routine and votes[t]==1 and
+               (any(isinstance(k,tuple) for k in features[t]) or
+                (5<=len(lines[t])<=16 and '了' in lines[t] and not reaction(t) and fragment(t)))]
         if group:level=1
     tags=[f'{k}×{v}' for k,v in reactions.most_common()]
     headline='主题待确认'
@@ -397,7 +429,7 @@ def summarize(samples,recent=None,earlier=(),timing=None):
     if level==1:badge='单条线索'
     if not winner and headline==badge:badge=''
     summary=headline+(' · '+badge if badge else '')
-    if level==1:summary+=' · '+category
+    if level==1 and category:summary+=' · '+category
     related=set(group)
     ranked=sorted(counts,key=lambda t:(-counts[t],t!=winner,t not in related,-latest[t]))
     info=dict(headline=headline,category=category,badge=badge,summary=summary,
