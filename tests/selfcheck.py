@@ -258,8 +258,44 @@ def run():
         card.animation.setCurrentTime(155)
         assert not h.cards
         mod.motion=mod.motion_profile=mod.room_artwork=None
-        h.panel.position.setCurrentIndex(h.panel.position.findData('native'))
-        assert not h.panel.transparency.isEnabled()
+        # A 1.1.7 host passes the corner and opacity to the native renderer.
+        sent=[];dismissals=[]
+        def native_card(text,**fields):
+            sent.append((text,fields))
+            return True
+        context.notify_card=native_card
+        context.dismiss_notification=lambda **fields:dismissals.append(fields)
+        style=h.panel.notice_style
+        assert style.currentData()=='custom'
+        style.setCurrentIndex(style.findData('native'))
+        assert context.settings['notice_style']=='native'
+        assert h.panel.position.isEnabled() and h.panel.transparency.isEnabled()
+        assert h.panel.legacy_hint.isHidden() and h.position=='tl'
+        for corner,where,amount in [('tl','top_left',0),('br','bottom_right',15),
+                                    ('bl','bottom_left',25),('tr','top_right',60)]:
+            h.panel.position.setCurrentIndex(h.panel.position.findData(corner))
+            h.panel.transparency.setValue(amount)
+            h.send_notices([ev],time.time())
+            assert not h.cards and not context.notifications
+            text,fields=sent[-1]
+            assert fields['position']==where and fields['background_opacity']==(100-amount)/100
+            assert fields['icon']=='icon.png' and fields['duration_ms']==4000
+            assert fields['title']=='高能雷达 · Small' and not fields.get('group')
+            assert fields['subtitle']=='右 · 第2格 · '+mod.stamp(ev['time'])
+            assert ev['summary'] in text and '30 秒内' in text and '倍' in text
+            assert [label for label,_ in fields['actions']]==['回看爆点','查看详情']
+        assert len(sent)==4 and context.settings['notice_native_position']=='tr'
+        assert context.settings['notice_native_transparency']==60
+        style.setCurrentIndex(style.findData('custom'))
+        assert not h.native_cards and dismissals[-1]==dict(history=False)
+        assert h.position=='br' and h.transparency==40
+        assert h.panel.position.currentData()=='br' and h.panel.transparency.value()==40
+        # A legacy host retains a clickable notice and never overwrites the new options.
+        del context.notify_card,context.dismiss_notification
+        style.setCurrentIndex(style.findData('native'))
+        assert not h.panel.position.isEnabled() and not h.panel.transparency.isEnabled()
+        assert not h.panel.legacy_hint.isHidden()
+        assert h.position=='tr' and h.transparency==60
         t=time.time()
         second=dict(ev,room='202',name='Other',score=100,time=t)
         h.send_notices([ev,second],t)
@@ -311,6 +347,14 @@ def run():
         context.window.hide()
         h.set_enabled(False);assert not h.engine.rooms;h.on_unload();app.processEvents()
         assert not hasattr(context.window,'_high_energy_radar_snapshot')
+        # Read the 1.5.2 selector without rewriting settings, even on a legacy host.
+        saved={'notice_position':'native','notice_transparency':20}
+        context.settings=saved.copy()
+        h=mod.HighEnergyPlugin();h.on_load(context);h.timer.stop()
+        assert h.notice_style=='native' and h.position=='tl' and context.settings==saved
+        h.set_notice_style('custom')
+        assert h.position=='br' and h.transparency==20
+        h.on_unload();app.processEvents()
         report={'result':'PASS','small_room_burst_vs_large_steady':'PASS','noise_and_warmup':'PASS','event_context_topic':'PASS','privacy_and_dedup':'PASS','disconnect_and_expiry':'PASS','actual_CE_loader':'PASS','dashboard_context':'PASS','existing_host_connections_only':'PASS','cache_seek_30s_fixture':'PASS','wall_highlight_10s':'PASS','tile_number_and_offwall':'PASS','transparent_border_and_badge':'PASS','replacement_no_wrong_tile':'PASS','card_replay_and_details':'PASS','network_calls':0,'synthetic_rooms':len(sim.metrics),'max_tick_ms':round(max(perf),2)}
     except Exception as exc:
         import traceback

@@ -1,6 +1,6 @@
 """High energy radar for DD Monitor CE; native and optional history events."""
 from ddm import plugins as api
-from PySide6.QtCore import Qt,QTimer,QUrl,QRectF,QSize,QEvent,QPoint,QVariantAnimation,QEasingCurve
+from PySide6.QtCore import Qt,QTimer,QUrl,QRectF,QSize,QEvent,QPoint,QVariantAnimation,QEasingCurve,QSignalBlocker
 from PySide6.QtGui import QColor,QIcon,QPainter,QPixmap,QDesktopServices,QPen,QFont,QFontMetrics
 from PySide6.QtWidgets import (QApplication,QDialog,QComboBox,QVBoxLayout,QHBoxLayout,QLabel,QCheckBox,QSpinBox,QDoubleSpinBox,
     QPushButton,QToolButton,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QPlainTextEdit,QSplitter,QWidget,QFileDialog,QFrame,QAbstractButton)
@@ -21,7 +21,8 @@ core=importlib.util.module_from_spec(_spec);_spec.loader.exec_module(core)
 NOTICE_INTERVAL=10
 CARD_DURATION_MS=4000
 CARD_LEAVE_MS=1000
-NOTICE_POSITIONS={'br':'右下角','bl':'左下角','tr':'右上角','tl':'左上角','native':'DD 原生通知'}
+NOTICE_POSITIONS={'br':'右下角','bl':'左下角','tr':'右上角','tl':'左上角'}
+NATIVE_CORNERS={'br':'bottom_right','bl':'bottom_left','tr':'top_right','tl':'top_left'}
 
 def stamp(t):
     return time.strftime('%H:%M:%S',time.localtime(t))
@@ -636,20 +637,24 @@ class Panel(QDialog):
         self.health=checks.NoticeBar(self,owner.context.window)
         box.addWidget(self.health)
         notices=QHBoxLayout();notices.setSpacing(12);settings.addLayout(notices)
-        notices.addWidget(ui.section('通知位置'))
+        notices.addWidget(ui.section('通知样式'))
+        self.notice_style=QComboBox()
+        self.notice_style.setAccessibleName('通知样式')
+        self.notice_style.addItem('自定义卡片','custom')
+        self.notice_style.addItem('DD 原生通知','native')
+        self.notice_style.setCurrentIndex(self.notice_style.findData(owner.notice_style))
+        self.notice_style.currentIndexChanged.connect(lambda _:owner.set_notice_style(self.notice_style.currentData()))
+        notices.addWidget(self.notice_style)
+        notices.addWidget(QLabel('位置'))
         self.position=QComboBox()
         for key,title in NOTICE_POSITIONS.items():self.position.addItem(title,key)
         self.position.setAccessibleName('通知位置')
-        self.position.setToolTip('四角卡片显示 4 秒，悬停时保持显示，移开 1 秒后淡出。DD 原生通知的位置和时长由软件控制，点击可回看。')
-        self.position.setCurrentIndex(self.position.findData(owner.position))
         self.position.currentIndexChanged.connect(lambda _:owner.set_position(self.position.currentData()))
         notices.addWidget(self.position)
         notices.addWidget(QLabel('背景透明度'))
         self.transparency=QSpinBox();self.transparency.setRange(0,60)
         self.transparency.setSuffix('%');self.transparency.setSingleStep(5)
-        self.transparency.setValue(owner.transparency)
-        self.transparency.setEnabled(owner.position!='native')
-        self.transparency.setToolTip('只改变卡片背景的透明度，0% 为不透明。横幅模糊沿用 DD 通知设置。')
+        self.transparency.setAccessibleName('背景透明度')
         self.transparency.valueChanged.connect(owner.set_transparency);notices.addWidget(self.transparency)
         self.throttle=QCheckBox(f'防刷屏（{NOTICE_INTERVAL}秒）')
         self.throttle.setToolTip('开启后所有房间共用提醒间隔，等待期间只推送最高分爆点。关闭后每个新爆点分别提醒。')
@@ -659,6 +664,10 @@ class Panel(QDialog):
         self.highlight=QCheckBox('画面墙高亮');self.highlight.setChecked(owner.highlight)
         self.highlight.toggled.connect(owner.set_highlight);notices.addWidget(self.highlight)
         notices.addStretch(1)
+        self.legacy_hint=QLabel('当前 DD 的原生通知支持点击回看。双按钮、位置和透明度需要 DD 1.1.7 或更高版本。')
+        self.legacy_hint.setProperty('role','hint');self.legacy_hint.setWordWrap(True)
+        settings.addWidget(self.legacy_hint)
+        self.refresh_notice_controls()
         controls=QHBoxLayout();controls.setSpacing(12);settings.addLayout(controls)
         controls.addWidget(ui.section("触发条件"))
         controls.addWidget(QLabel('倍数阈值'))
@@ -714,6 +723,21 @@ class Panel(QDialog):
         self.save_button=self.actions['save']
         self.details.setToolTip('“疑似”表示从多条匿名弹幕推测。引号内是弹幕原话片段。相关条数按弹幕计算，不代表人数。')
         ui.bind_panel(self,owner.context.window,ACCENT,icon,self.apply_theme)
+    def refresh_notice_controls(self):
+        owner=self.owner
+        native=owner.notice_style=='native'
+        legacy=native and not callable(getattr(owner.context,'notify_card',None))
+        with QSignalBlocker(self.position),QSignalBlocker(self.transparency):
+            self.position.setCurrentIndex(self.position.findData(owner.position))
+            self.transparency.setValue(owner.transparency)
+        self.legacy_hint.setVisible(legacy)
+        self.position.setEnabled(not legacy)
+        self.transparency.setEnabled(not legacy)
+        hint=('卡片显示 4 秒，悬停时保持显示，移开 1 秒后淡出。' if not native else
+              '使用 DD 的横幅与通知中心。横幅显示 4 秒，常驻和全屏隐藏设置优先。')
+        self.notice_style.setToolTip(self.legacy_hint.text() if legacy else hint)
+        self.position.setToolTip(self.legacy_hint.text() if legacy else '两种通知样式会分别记住位置和透明度。')
+        self.transparency.setToolTip(self.legacy_hint.text() if legacy else '只改变背景透明度，0% 为不透明。文字和按钮保持清晰。')
     def apply_theme(self,light,text,ink,warn):
         for key,button in self.actions.items():
             color=ink if key=='play' else warn if key=='clear' else text
@@ -954,10 +978,11 @@ class HighEnergyPlugin(api.Plugin):
         self.throttle=bool(context.setting('notice_throttle',False))
         self.last_notice=0.;self.pending=[];self.cards=[]
         self.native_cards={}
-        try:self.transparency=max(0,min(60,int(context.setting('notice_transparency',15))))
-        except (ValueError,TypeError):self.transparency=15
-        self.position=context.setting('notice_position','br')
-        if self.position not in NOTICE_POSITIONS:self.position='br'
+        # In 1.5.2 the style was the fifth item in the corner selector.
+        default_style='native' if context.setting('notice_position')=='native' else 'custom'
+        self.notice_style=context.setting('notice_style',default_style)
+        if self.notice_style not in ('custom','native'):self.notice_style=default_style
+        self.load_notice_options()
         if context.window is None:return
         self.button=QToolButton(context.window);self.button.setText('高能雷达');ui.bind_icon(self.button,self.context.window,icon);self.button.setCheckable(True);self.button.clicked.connect(self.toggle)
         if not context.register_workspace_control('high_energy_radar',self.button,priority=31):
@@ -1039,7 +1064,7 @@ class HighEnergyPlugin(api.Plugin):
                     if r.connected and r.last_msg and now-r.last_msg>90:r.set_connected(False,now,'弹幕事件已停止')
             new=self.engine.tick(now)
             for key,(event,shown) in tuple(self.native_cards.items()):
-                if now-event['time']>4:
+                if now-event['time']>CARD_DURATION_MS/1000:
                     self.native_cards.pop(key,None)
                 elif event.get('summary')!=shown:
                     self.native_notice(event)
@@ -1073,7 +1098,7 @@ class HighEnergyPlugin(api.Plugin):
             if self.highlight and self.highlights and not any(e is event for e in new):
                 self.highlights.flash(event)
             host=self.context.window
-            if self.position!='native' and can_show_card(host):
+            if self.notice_style=='custom' and can_show_card(host):
                 card=BurstCard(self,event)
                 card.adjustSize()
                 if card.height()+sum(notice_limits(host))<=host.height():
@@ -1089,16 +1114,19 @@ class HighEnergyPlugin(api.Plugin):
         if not callable(send):return False
         rid=event['room']
         key=f"burst-{rid}-{event['time']}"
-        location=burst_location(self.context.window,rid)
+        location=burst_location(self.context.window,rid).replace('·',' · ')
         name=' '.join(str(event.get('name') or rid).split())
-        clue=event.get('summary') or '主题待确认'
-        text=f"{clue}\n30 秒内 {event['count']} 条弹幕"
+        clue=' '.join(str(event.get('summary') or '').split()) or '主题待确认'
+        text=f"{clue}\n30 秒内 {event['count']:,} 条弹幕"
         if event.get('ratio'):text+=f" · 平时的 {event['ratio']:g} 倍"
         def closed(reason):
             if reason!='replaced':self.native_cards.pop(key,None)
         try:
+            # CE prepends the group to the subtitle. The title already names the plugin.
             ok=send(text,title='高能雷达 · '+name,subtitle=location+' · '+stamp(event['time']),
-                    key=key,group='高能雷达',duration_ms=CARD_DURATION_MS,on_close=closed,
+                    key=key,icon='icon.png',position=NATIVE_CORNERS[self.position],
+                    background_opacity=(100-self.transparency)/100,
+                    duration_ms=CARD_DURATION_MS,on_close=closed,
                     actions=(('回看爆点',lambda:self.open_event(event)),
                              ('查看详情',lambda:self.event_details(event))))
         except (TypeError,ValueError,RuntimeError):return False
@@ -1108,19 +1136,33 @@ class HighEnergyPlugin(api.Plugin):
         self.native_cards.clear()
         dismiss=getattr(self.context,'dismiss_notification',None)
         if callable(dismiss):
-            try:dismiss(group='高能雷达',history=False)
+            try:dismiss(history=False)
             except (TypeError,ValueError,RuntimeError):pass
+    def load_notice_options(self):
+        native=self.notice_style=='native'
+        self.notice_prefix='notice_native_' if native else 'notice_'
+        default='tl' if native else 'br'
+        corner=self.context.setting(self.notice_prefix+'position',default)
+        self.position=corner if isinstance(corner,str) and corner in NOTICE_POSITIONS else default
+        try:self.transparency=max(0,min(60,int(self.context.setting(self.notice_prefix+'transparency',15))))
+        except (ValueError,TypeError,OverflowError):self.transparency=15
+    def set_notice_style(self,style):
+        if style not in ('custom','native') or style==self.notice_style:return
+        self.clear_cards()
+        self.clear_native()
+        self.notice_style=style
+        self.context.set_setting('notice_style',style)
+        self.load_notice_options()
+        if self.panel:self.panel.refresh_notice_controls()
     def set_transparency(self,value):
         self.transparency=value
-        self.context.set_setting('notice_transparency',value)
+        self.context.set_setting(self.notice_prefix+'transparency',value)
         for card in self.cards:card.update()
     def set_position(self,key):
         if key not in NOTICE_POSITIONS:return
         self.position=key
-        if self.panel:self.panel.transparency.setEnabled(key!='native')
-        self.context.set_setting('notice_position',key)
-        if key=='native':self.clear_cards()
-        else:self.clear_native();self.arrange_cards()
+        self.context.set_setting(self.notice_prefix+'position',key)
+        if self.cards:self.arrange_cards()
     def arrange_cards(self):
         host=self.context.window
         origin=host.mapToGlobal(QPoint(0,0))
