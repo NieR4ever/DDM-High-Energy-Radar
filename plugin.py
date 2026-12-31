@@ -66,15 +66,45 @@ def timeline_position(timeline,when):
         if first<=when<clip.captured_until:return offset+when-first
     return None
 
-def replay_marker(host,event):
+def native_target(context,event):
+    """Query without opening the player. Share the same checks with the panel."""
+    rid=event['room']
+    wall=context.wall
+    row=wall.find(rid)
+    if not row:return None,'房间不在当前画面墙。'
+    info=wall.replay(row)
+    when=event['time']
+    for start,end in info['ranges']:
+        if start<=when<end:
+            return (row,info['cache_id'],max(start,when-30)),''
+    if info['ranges']:return None,'爆点不在当前可回放时段内，可能已过期或位于缓存缺口。'
+    reason=checks.replay_problem(context.window,rid)
+    return None,reason or {'buffering':'等待形成完整回放片段','capture_failed':'该房间缓存失败',
+                           'unindexed':'等待回放索引'}.get(info.get('reason'),'该房间未建立回放源')
+
+def replay_marker(host,event,context=None):
     # User initiates playback from an already enabled local cache.
     # No configure/start-cache/record/export/network calls are made by this plugin.
     rid=event['room'];replay=getattr(host,'wall_replay',None)
-    reason=checks.replay_problem(host,rid)
-    if reason:return False,reason
     audio=getattr(host,'_ddm_audio_v1',None)
+    native=getattr(context,'supports',lambda _:False)('replay')
     if audio and audio.available(rid):
-        return audio.marker(rid,event['time'])
+        result=audio.marker(rid,event['time'])
+        if result[0] or not native or not getattr(host,'_tile_of',lambda _:None)(rid):return result
+    reason=checks.replay_problem(host,rid)
+    if native:
+        # Use CE's own time ranges, including instant buffers without a source.
+        # A stale tile, changed cache or a gap must never seek a different room.
+        try:
+            plan,message=native_target(context,event)
+            if plan is None:return False,message
+            row,cache_id,target=plan
+            if context.wall.replay(row,'seek',at=target,cache_id=cache_id):
+                return True,f"已定位至爆点前 {round(event['time']-target)} 秒。"
+            return False,'DD 未能打开该段缓存。'
+        except (RuntimeError,KeyError,ValueError,AttributeError,TypeError,OSError):
+            return False,'直播格或回放缓存已变化，请重新选择爆点。'
+    if reason:return False,reason
     if replay is None or rid not in getattr(replay,'sources',{}):return False,'该房间未开启 CE 回放缓存，只能查看弹幕线索。'
     tile=host._tile_of(rid)
     if tile is None:return False,'房间不在当前画面墙。'
@@ -810,7 +840,11 @@ class Panel(QDialog):
                     save='暂时无法读取导出缓存'
             # An audio clip can be played after placement, even before CE has a video source.
             audio_ready=covered and callable(getattr(audio,'available',None)) and audio.available(rid)
-            if not play and not audio_ready:
+            if not audio_ready and getattr(self.owner.context,'supports',lambda _:False)('replay'):
+                try:_,play=native_target(self.owner.context,event)
+                except (AttributeError,RuntimeError,KeyError,ValueError,OSError,TypeError):
+                    play='暂时无法读取回放时间轴'
+            elif not play and not audio_ready:
                 wall=getattr(host,'wall_replay',None)
                 if not checks.source_exists(host,rid):
                     play='该房间未建立回放源，请检查即时回放范围和路数'
@@ -872,7 +906,7 @@ class Panel(QDialog):
     def replay(self):
         event=self.selected_burst() if self.mode=='events' else None
         if not event:self.result.setText('请先选择一个爆点。');return
-        ok,msg=replay_marker(self.owner.context.window,event);self.result.setText(msg)
+        ok,msg=replay_marker(self.owner.context.window,event,self.owner.context);self.result.setText(msg)
         audio=getattr(self.owner.context.window,'_ddm_audio_v1',None)
         if ok and getattr(audio,'player',None) is None:self.hide();self.owner.set_checked(False)
     def stop_listening(self):
@@ -919,6 +953,7 @@ class HighEnergyPlugin(api.Plugin):
             setattr(self.engine,key,v if key=='ratio' else int(v))
         self.throttle=bool(context.setting('notice_throttle',False))
         self.last_notice=0.;self.pending=[];self.cards=[]
+        self.native_cards={}
         try:self.transparency=max(0,min(60,int(context.setting('notice_transparency',15))))
         except (ValueError,TypeError):self.transparency=15
         self.position=context.setting('notice_position','br')
@@ -996,13 +1031,18 @@ class HighEnergyPlugin(api.Plugin):
             if self.effective_scope()!='wall' and callable(getattr(history,'states',None)):
                 if states is None:states={}
                 for rid,state in history.states().items():
-                    if rid not in getattr(host,'_danmaku_clients',{}) and self.accepts_extra(rid):
+                    if self.accepts_extra(rid) and (rid not in states or states[rid][0]==rid):
                         states[rid]=state
             if states is not None:self.engine.sync(states,now)
             else:
                 for r in self.engine.rooms.values():
                     if r.connected and r.last_msg and now-r.last_msg>90:r.set_connected(False,now,'弹幕事件已停止')
             new=self.engine.tick(now)
+            for key,(event,shown) in tuple(self.native_cards.items()):
+                if now-event['time']>4:
+                    self.native_cards.pop(key,None)
+                elif event.get('summary')!=shown:
+                    self.native_notice(event)
             for card in tuple(self.cards):
                 if card.displayed!=card.burst.get('summary',''):
                     card.refresh_summary()
@@ -1042,7 +1082,34 @@ class HighEnergyPlugin(api.Plugin):
                     if card in self.cards:card.present()
                     continue
                 host.removeEventFilter(card);card.deleteLater()
-            self.context.notify('高能雷达 · 点击回看 '+burst_notice(self.context.window,event),kind='info',on_click=lambda *_,event=event:self.open_event(event))
+            if not self.native_notice(event):
+                self.context.notify('高能雷达 · 点击回看 '+burst_notice(self.context.window,event),kind='info',on_click=lambda *_,event=event:self.open_event(event))
+    def native_notice(self,event):
+        send=getattr(self.context,'notify_card',None)
+        if not callable(send):return False
+        rid=event['room']
+        key=f"burst-{rid}-{event['time']}"
+        location=burst_location(self.context.window,rid)
+        name=' '.join(str(event.get('name') or rid).split())
+        clue=event.get('summary') or '主题待确认'
+        text=f"{clue}\n30 秒内 {event['count']} 条弹幕"
+        if event.get('ratio'):text+=f" · 平时的 {event['ratio']:g} 倍"
+        def closed(reason):
+            if reason!='replaced':self.native_cards.pop(key,None)
+        try:
+            ok=send(text,title='高能雷达 · '+name,subtitle=location+' · '+stamp(event['time']),
+                    key=key,group='高能雷达',duration_ms=CARD_DURATION_MS,on_close=closed,
+                    actions=(('回看爆点',lambda:self.open_event(event)),
+                             ('查看详情',lambda:self.event_details(event))))
+        except (TypeError,ValueError,RuntimeError):return False
+        if ok:self.native_cards[key]=(event,event.get('summary'))
+        return bool(ok)
+    def clear_native(self):
+        self.native_cards.clear()
+        dismiss=getattr(self.context,'dismiss_notification',None)
+        if callable(dismiss):
+            try:dismiss(group='高能雷达',history=False)
+            except (TypeError,ValueError,RuntimeError):pass
     def set_transparency(self,value):
         self.transparency=value
         self.context.set_setting('notice_transparency',value)
@@ -1053,7 +1120,7 @@ class HighEnergyPlugin(api.Plugin):
         if self.panel:self.panel.transparency.setEnabled(key!='native')
         self.context.set_setting('notice_position',key)
         if key=='native':self.clear_cards()
-        else:self.arrange_cards()
+        else:self.clear_native();self.arrange_cards()
     def arrange_cards(self):
         host=self.context.window
         origin=host.mapToGlobal(QPoint(0,0))
@@ -1090,7 +1157,7 @@ class HighEnergyPlugin(api.Plugin):
             self.panel.events.scrollToItem(self.panel.events.selectedItems()[0])
     def open_event(self,event):
         if self.highlight and self.highlights:self.highlights.flash(event)
-        ok,msg=replay_marker(self.context.window,event)
+        ok,msg=replay_marker(self.context.window,event,self.context)
         if ok:
             if self.panel:self.panel.hide()
             self.set_checked(False)
@@ -1104,11 +1171,12 @@ class HighEnergyPlugin(api.Plugin):
         self.enabled=bool(on);self.context.set_setting('enabled',self.enabled)
         if not on:
             self.engine.clear();self.pending.clear();self.clear_cards()
+            self.clear_native()
             if self.highlights:self.highlights.clear()
         self.set_running()
     def set_notify(self,on):
         self.notify=bool(on);self.context.set_setting('notify',self.notify)
-        if not on:self.pending.clear();self.clear_cards()
+        if not on:self.pending.clear();self.clear_cards();self.clear_native()
     def adjust(self,key,val):
         setattr(self.engine,key,val);self.context.set_setting(key,val)
     def set_running(self):
@@ -1123,6 +1191,7 @@ class HighEnergyPlugin(api.Plugin):
         self.panel.render();self.panel.show();self.panel.raise_();self.panel.activateWindow();self.set_checked(True)
     def on_unload(self):
         self.enabled=False
+        self.clear_native()
         if hasattr(self,'receive') and getattr(self.context.window,'_ddm_energy_v1',None) is self.receive:
             del self.context.window._ddm_energy_v1
         if self.timer:self.timer.stop();self.timer.deleteLater();self.timer=None

@@ -90,6 +90,17 @@ def run():
         for i in range(6):h.on_event(api.EVENT_DANMAKU,{'room_id':'101','message':{'kind':'danmaku','text':'测试'}})
         h.engine.tick();assert h.engine.metrics[0]['count']==6
         ev=dict(prior,room='101',time=time.time(),name='Small');h.engine.events.append(ev)
+        # A platform snapshot is not a burst. A stale cache must not fall
+        # through to the old private replay method.
+        h.engine.ingest('stale',dict(text='history',history=True))
+        assert 'stale' not in h.engine.rooms
+        from types import SimpleNamespace as Service
+        def changed(tile,action='status',**kwargs):
+            if action=='status':return dict(ranges=((ev['time']-40,ev['time']+1),),cache_id=7)
+            assert action=='seek' and kwargs==dict(at=ev['time']-30,cache_id=7)
+            raise RuntimeError('changed session')
+        service=Service(supports=lambda k:k=='replay',wall=Service(find=lambda _:dict(room_id='101'),replay=changed))
+        assert not mod.replay_marker(context.window,ev,service)[0]
         h.show_panel();app.processEvents();assert h.panel.events.rowCount()==1
         assert '游戏战况' in h.panel.details.toPlainText()
         assert h.panel.details.toPlainText().startswith(ev['summary'])

@@ -539,7 +539,8 @@ class Engine:
             if not r.connected and now-r.since>EVENT_TTL:del self.rooms[rid]
     def ingest(self,rid,message,now=None):
         now=time.time() if now is None else now
-        if not isinstance(message,dict) or (message.get('kind') or 'danmaku')!='danmaku' or message.get('self_sent'):return
+        if (not isinstance(message,dict) or (message.get('kind') or 'danmaku')!='danmaku'
+                or message.get('self_sent') or message.get('history')):return
         raw=message.get('text')
         if not isinstance(raw,str) or not raw.strip():return
         r=self.room(str(rid),now)
