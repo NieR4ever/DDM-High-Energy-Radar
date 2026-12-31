@@ -852,7 +852,7 @@ class Panel(QDialog):
             rid=event['room'];when=event['time']
             reason=checks.replay_problem(host,rid)
             play=reason
-            save='保存爆点需启用声音预录及前置 VUP 雷达'
+            save='保存爆点需启用声音预录'
             covered=False
             if callable(getattr(audio,'parts',None)) and callable(getattr(audio,'export',None)):
                 try:
@@ -1004,10 +1004,9 @@ class HighEnergyPlugin(api.Plugin):
         history=getattr(host,'_ddm_history_v1',None)
         audio=getattr(host,'_ddm_audio_v1',None)
         feed=getattr(host,'_ddm_offwall_v1',None)
-        missing=[]
-        if not callable(feed):missing.append('VUP 雷达')
-        if not callable(getattr(audio,'recent',None)):missing.append('声音预录')
-        if missing:return '预录范围需启用'+'、'.join(missing)
+        if not callable(getattr(audio,'recent',None)):return '预录范围需启用声音预录'
+        if not callable(feed) and not callable(getattr(audio,'follow_candidates',None)):
+            return '独立预录需升级声音预录至 1.8.0 或启用 VUP 雷达'
         if not getattr(audio,'enabled',True):return '声音预录为 0 路'
         if not history or not getattr(history,'offwall',False) or not getattr(history,'enabled',False):
             return '墙外仅检测已有连接，启用弹幕历史的墙外订阅可扩大范围'
@@ -1015,7 +1014,8 @@ class HighEnergyPlugin(api.Plugin):
     def can_audio(self):
         host=self.context.window
         audio=getattr(host,'_ddm_audio_v1',None)
-        if not callable(getattr(host,'_ddm_offwall_v1',None)) or not getattr(audio,'enabled',False):return False
+        if not getattr(audio,'enabled',False):return False
+        if not (callable(getattr(audio,'follow_candidates',None)) or callable(getattr(host,'_ddm_offwall_v1',None))):return False
         return callable(getattr(audio,'recent',None))
     def effective_scope(self):
         return 'wall' if self.scope=='audio' and not self.can_audio() else self.scope

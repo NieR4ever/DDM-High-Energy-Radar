@@ -119,6 +119,15 @@ def run():
         context.window._ddm_audio_v1=N(available=lambda rid:True,parts=lambda rid:[dict(start=ev['time']-1,end=ev['time']+1)],export=lambda *args:None)
         h.panel.render()
         assert h.panel.save_button.isEnabled() and not h.panel.actions['play'].isEnabled()
+        audio=context.window._ddm_audio_v1
+        audio.recent=lambda rid:rid=='202'
+        audio.enabled=True
+        assert not h.can_audio()
+        audio.follow_candidates=lambda limit:[]
+        h.set_scope('audio')
+        assert h.can_audio() and h.accepts_extra('202') and not h.accepts_extra('303')
+        assert 'VUP' not in h.audio_reason()
+        h.set_scope('wall')
         del context.window._ddm_audio_v1
         context.window.settings={}
         # Actual cache only: no cache -> no call, timestamp mapping and seek with synthetic clip metadata.
